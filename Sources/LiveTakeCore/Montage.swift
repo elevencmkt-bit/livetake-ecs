@@ -194,7 +194,7 @@ public enum CutPlanner {
         choices = choices.filter { $0.0 <= maxCount }
         if choices.isEmpty { choices = [(maxCount, 1)] }
         // Motion bias: longer shots for action.
-        let minC = Double(choices.map(\.0).min()!), maxC = Double(choices.map(\.0).max()!)
+        let minC = Double(choices.map { $0.0 }.min()!), maxC = Double(choices.map { $0.0 }.max()!)
         choices = choices.map { c in
             let pos = maxC > minC ? (Double(c.0) - minC) / (maxC - minC) : 0.5
             return (c.0, c.1 * (0.6 + 0.8 * (m * pos + (1 - m) * (1 - pos))))
