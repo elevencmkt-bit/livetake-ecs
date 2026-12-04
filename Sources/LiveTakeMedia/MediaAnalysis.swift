@@ -175,17 +175,18 @@ struct GrayFrame {
     var pixels: [Float]
 
     init(_ image: CGImage, width w: Int) {
-        width = w
-        height = max(1, Int(Double(w) * Double(image.height) / Double(max(1, image.width))))
-        var bytes = [UInt8](repeating: 0, count: width * height)
+        let h = max(1, Int(Double(w) * Double(image.height) / Double(max(1, image.width))))
+        var bytes = [UInt8](repeating: 0, count: w * h)
         let space = CGColorSpaceCreateDeviceGray()
         bytes.withUnsafeMutableBytes { raw in
-            if let ctx = CGContext(data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8,
-                                   bytesPerRow: width, space: space, bitmapInfo: CGImageAlphaInfo.none.rawValue) {
+            if let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                   bytesPerRow: w, space: space, bitmapInfo: CGImageAlphaInfo.none.rawValue) {
                 ctx.interpolationQuality = .low
-                ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
             }
         }
+        width = w
+        height = h
         pixels = bytes.map { Float($0) / 255 }
     }
 
