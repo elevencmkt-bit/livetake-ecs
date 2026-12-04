@@ -148,8 +148,15 @@ public enum ClipAnalyzer {
         info.faces = faceBoxes.count
         if !faceBoxes.isEmpty {
             // Biggest faces weigh more.
-            let w = faceBoxes.map { Double($0.boundingBox.width * $0.boundingBox.height) }
-            info.focusX = zip(faceBoxes, w).map { Double($0.boundingBox.midX) * $1 }.reduce(0, +) / max(1e-6, w.reduce(0, +))
+            var weighted = 0.0
+            var total = 0.0
+            for face in faceBoxes {
+                let box: CGRect = face.boundingBox
+                let area = Double(box.width * box.height)
+                weighted += Double(box.midX) * area
+                total += area
+            }
+            info.focusX = weighted / max(1e-6, total)
         } else if let obj = saliency.results?.first?.salientObjects?.first {
             info.focusX = Double(obj.boundingBox.midX)
         }

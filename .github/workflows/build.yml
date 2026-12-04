@@ -19,7 +19,7 @@ jobs:
       - name: Toolchain
         run: swift --version && sw_vers
       - name: Tests
-        run: swift test 2>&1 | tail -80
+        run: swift test 2>&1 | grep -vE '^\[[0-9]+/[0-9]+\]|warning:' | tail -150
         shell: bash -o pipefail {0}
       - name: App and DMG
         run: Packaging/build_app.sh dist

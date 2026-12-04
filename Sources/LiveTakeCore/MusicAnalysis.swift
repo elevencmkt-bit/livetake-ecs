@@ -68,7 +68,7 @@ public enum BeatAnalyzer {
     public static func analyze(samples: [Float], sampleRate: Double) -> MusicAnalysis {
         let duration = Double(samples.count) / sampleRate
         let fps = sampleRate / Double(hop)
-        let (onset, rms) = onsetEnvelope(samples)
+        let (onset, rms) = onsetEnvelope(samples, sampleRate: sampleRate)
         guard onset.count > 16 else {
             return MusicAnalysis(duration: duration, bpm: 120, beats: fixedGrid(bpm: 120, duration: duration),
                                  downbeatPhase: 0, energy: [])
@@ -79,7 +79,9 @@ public enum BeatAnalyzer {
         if beatFrames.count < 4 {
             beatFrames = stride(from: 0.0, to: Double(onset.count), by: period).map { Int($0) }
         }
-        let beats = beatFrames.map { Double($0) / fps }
+        // A frame's onset shows up when the attack enters the end of its window.
+        let latency = 0.75 * Double(frameSize) / sampleRate
+        let beats = beatFrames.map { min(duration, Double($0) / fps + latency) }
 
         // Downbeat: the phase of 4 whose beats carry the strongest onsets + energy.
         var bestPhase = 0
@@ -117,14 +119,25 @@ public enum BeatAnalyzer {
         stride(from: 0.0, to: duration, by: 60 / bpm).map { $0 }
     }
 
-    /// Spectral flux (log magnitude, half-wave rectified) and RMS per hop.
-    static func onsetEnvelope(_ x: [Float]) -> (onset: [Double], rms: [Double]) {
+    /// Onset strength per hop: flux of log energy in 24 log-spaced bands (40 Hz–10 kHz, like a
+    /// mel scale, so kicks and snares count as much as hi-hats), half-wave rectified; plus RMS.
+    static func onsetEnvelope(_ x: [Float], sampleRate: Double = preferredSampleRate) -> (onset: [Double], rms: [Double]) {
         let n = frameSize
         let frames = x.count >= n ? (x.count - n) / hop + 1 : 0
         guard frames > 0 else { return ([], []) }
         let window = (0..<n).map { 0.5 - 0.5 * cos(2 * Double.pi * Double($0) / Double(n)) }
         let fft = FFT(size: n)
-        var prev = [Double](repeating: 0, count: n / 2)
+        let bandCount = 24
+        let lo = 40.0, hi = min(10_000, sampleRate / 2 - 1)
+        var bands: [Range<Int>] = []
+        for b in 0..<bandCount {
+            let f0 = lo * pow(hi / lo, Double(b) / Double(bandCount))
+            let f1 = lo * pow(hi / lo, Double(b + 1) / Double(bandCount))
+            let k0 = max(1, Int((f0 * Double(n) / sampleRate).rounded(.down)))
+            let k1 = max(k0 + 1, min(n / 2, Int((f1 * Double(n) / sampleRate).rounded(.down))))
+            bands.append(k0..<k1)
+        }
+        var prev = [Double](repeating: 0, count: bandCount)
         var flux = [Double](repeating: 0, count: frames)
         var rms = [Double](repeating: 0, count: frames)
         var re = [Double](repeating: 0, count: n)
@@ -141,11 +154,13 @@ public enum BeatAnalyzer {
             rms[f] = (e / Double(n)).squareRoot()
             fft.transform(&re, &im)
             var s = 0.0
-            for k in 1..<(n / 2) {
-                let mag = log1p(1000 * (re[k] * re[k] + im[k] * im[k]).squareRoot())
-                let d = mag - prev[k]
-                if d > 0 { s += d }
-                prev[k] = mag
+            for (b, r) in bands.enumerated() {
+                var p = 0.0
+                for k in r { p += re[k] * re[k] + im[k] * im[k] }
+                let mag = log1p(100 * p)
+                let d = mag - prev[b]
+                if f > 0, d > 0 { s += d }
+                prev[b] = mag
             }
             flux[f] = s
         }
@@ -167,7 +182,7 @@ public enum BeatAnalyzer {
         return (out, rms)
     }
 
-    /// Beat period in frames: autocorrelation weighted toward ~120 BPM.
+    /// Beat period in frames: autocorrelation weighted toward ~115 BPM.
     static func estimatePeriod(_ onset: [Double], fps: Double) -> Double {
         let minLag = Int(60 * fps / 200), maxLag = min(onset.count - 1, Int(60 * fps / 60))
         guard maxLag > minLag + 2 else { return 60 * fps / 120 }
@@ -181,7 +196,8 @@ public enum BeatAnalyzer {
         var bestScore = -Double.infinity
         for lag in minLag...maxLag {
             let bpm = 60 * fps / Double(lag)
-            let weight = exp(-0.5 * pow(log2(bpm / 120) / 0.9, 2))
+            // Tempo prior around 115 BPM: avoids locking on half or double time.
+            let weight = exp(-0.5 * pow(log2(bpm / 115) / 0.6, 2))
             // Reward lags whose double also correlates (true beat, not off-beat).
             let harmonic = 2 * lag <= maxLag + 1 ? 0.5 * ac[min(ac.count - 1, 2 * lag)] : 0
             let score = (ac[lag] + harmonic) * weight
