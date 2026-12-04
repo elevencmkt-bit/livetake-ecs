@@ -48,8 +48,16 @@ public enum TimelineEdit {
             }
         }
         let others = m.totalDuration - m.shots[i].duration
-        let maxD = min(clipDuration - sourceStart, maxDuration - others)
-        return min(max(minShot, d), max(minShot, maxD))
+        let maxD = max(minShot, min(clipDuration - sourceStart, maxDuration - others))
+        if d > maxD + 1e-9 {
+            d = maxD
+            // Hitting a limit: fall back to the last beat that still fits.
+            if let music, let b = music.beats.lastIndex(where: { $0 <= m.musicStart + start + maxD + 1e-9 }),
+               music.beats[b] - m.musicStart - start >= minShot {
+                d = music.beats[b] - m.musicStart - start
+            }
+        }
+        return max(minShot, d)
     }
 
     /// Changes the length of a shot (its out-point). With `music`, the cut snaps to the nearest beat.
@@ -89,14 +97,21 @@ public enum TimelineEdit {
         // Neighbours should not show the same clip if we can avoid it.
         let neighbours = Set([i - 1, i + 1].compactMap { m.shots.indices.contains($0) ? m.shots[$0].clipID : nil })
 
-        var candidates: [Segment] = []
-        for clip in clips where clip.duration >= shot.duration {
-            if let seg = SegmentPicker.bestSegment(in: clip, duration: shot.duration,
-                                                   avoiding: usedByClip[clip.id] ?? []) {
-                var s = seg
-                if clip.id != shot.clipID, neighbours.contains(clip.id) { s.score -= 0.3 }
-                candidates.append(s)
+        func collect(_ used: [String: [ClosedRange<Double>]]) -> [Segment] {
+            var out: [Segment] = []
+            for clip in clips where clip.duration >= shot.duration {
+                if let seg = SegmentPicker.bestSegment(in: clip, duration: shot.duration, avoiding: used[clip.id] ?? []) {
+                    var s = seg
+                    if clip.id != shot.clipID, neighbours.contains(clip.id) { s.score -= 0.3 }
+                    out.append(s)
+                }
             }
+            return out
+        }
+        var candidates = collect(usedByClip)
+        if candidates.isEmpty {
+            // Everything is in use: allow repeating material, but never the same piece again.
+            candidates = collect([shot.clipID: [shot.sourceStart...shot.sourceEnd]])
         }
         candidates.sort { $0.score > $1.score }
         guard !candidates.isEmpty else { return false }

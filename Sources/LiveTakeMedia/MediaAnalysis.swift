@@ -83,7 +83,6 @@ public enum ClipAnalyzer {
 
         var samples: [FrameSample] = []
         var prevGray: GrayFrame?
-        var prevImage: CGImage?
         var prevShift = CGPoint.zero
         var index = 0
         var t = 0.0
@@ -94,10 +93,12 @@ public enum ClipAnalyzer {
             let gray = GrayFrame(image, width: 160)
             var motion = 0.0
             var shake = 0.0
-            if let p = prevGray, let prevImage {
-                motion = min(1, gray.meanAbsDiff(p) * 6)
-                let shift = translation(from: prevImage, to: image)
-                let jerk = hypot(shift.x - prevShift.x, shift.y - prevShift.y) / Double(image.width)
+            if let p = prevGray {
+                // Camera movement = best global shift; action = what still differs after it.
+                let reg = gray.register(to: p, radius: 8)
+                motion = min(1, reg.residual * 6)
+                let shift = CGPoint(x: reg.dx, y: reg.dy)
+                let jerk = hypot(shift.x - prevShift.x, shift.y - prevShift.y) / Double(gray.width)
                 shake = min(1, jerk / 0.035)
                 prevShift = shift
             }
@@ -106,7 +107,6 @@ public enum ClipAnalyzer {
                                        exposure: gray.exposure, faces: vision.faces, focusX: vision.focusX,
                                        aesthetic: vision.aesthetic))
             prevGray = gray
-            prevImage = image
             index += 1
             t += 1 / samplesPerSecond
         }
@@ -119,14 +119,6 @@ public enum ClipAnalyzer {
         }
         return ClipAnalysis(id: id, fileName: url.lastPathComponent, duration: duration, recordedAt: recorded,
                             samples: samples)
-    }
-
-    static func translation(from a: CGImage, to b: CGImage) -> CGPoint {
-        let request = VNTranslationalImageRegistrationRequest(targetedCGImage: a, options: [:])
-        let handler = VNImageRequestHandler(cgImage: b, options: [:])
-        guard (try? handler.perform([request])) != nil,
-              let obs = request.results?.first as? VNImageTranslationAlignmentObservation else { return .zero }
-        return CGPoint(x: obs.alignmentTransform.tx, y: obs.alignmentTransform.ty)
     }
 
     struct VisionInfo { var faces = 0; var focusX = 0.5; var aesthetic: Double? }
@@ -188,6 +180,39 @@ struct GrayFrame {
         width = w
         height = h
         pixels = bytes.map { Float($0) / 255 }
+    }
+
+    /// Global shift (in pixels of this small frame) that best aligns `other` onto this frame,
+    /// searched in ±radius on every 2nd pixel, and the mean difference left after the shift.
+    func register(to other: GrayFrame, radius: Int) -> (dx: Double, dy: Double, residual: Double) {
+        guard other.width == width, other.height == height, width > 2 * radius + 4, height > 2 * radius + 4 else {
+            return (0, 0, meanAbsDiff(other))
+        }
+        var best = (dx: 0, dy: 0, err: Float.greatestFiniteMagnitude)
+        for dy in -radius...radius {
+            for dx in -radius...radius {
+                var s: Float = 0
+                var n = 0
+                var y = radius
+                while y < height - radius {
+                    let row = y * width
+                    let orow = (y + dy) * width
+                    var x = radius
+                    while x < width - radius {
+                        s += abs(pixels[row + x] - other.pixels[orow + x + dx])
+                        n += 1
+                        x += 2
+                    }
+                    y += 2
+                }
+                let e = s / Float(max(1, n))
+                // Tiny preference for no shift, so flat images do not drift.
+                let penalized = e + 0.0004 * Float(abs(dx) + abs(dy))
+                if penalized < best.err { best = (dx, dy, penalized) }
+            }
+        }
+        let residual = best.err - 0.0004 * Float(abs(best.dx) + abs(best.dy))
+        return (Double(best.dx), Double(best.dy), Double(residual))
     }
 
     func meanAbsDiff(_ other: GrayFrame) -> Double {

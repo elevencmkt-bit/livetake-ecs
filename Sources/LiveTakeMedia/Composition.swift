@@ -111,34 +111,131 @@ public enum CompositionBuilder {
 }
 
 public enum Exporter {
-    /// Final file: 1080×1920, H.264, AAC, .mp4.
+    /// Final file: 1080×1920, H.264 High (16 Mb/s), AAC 192 kb/s stereo, .mp4.
+    /// Reader → writer, so the codec and quality are explicit (no preset guessing).
     public static func export(montage: Montage, clips: [String: URL], music: URL?, to output: URL,
                               progress: (@Sendable (Double) -> Void)? = nil) async throws {
-        let built = try await CompositionBuilder.build(montage: montage, clips: clips, music: music,
-                                                       renderSize: CompositionBuilder.exportSize)
-        guard let session = AVAssetExportSession(asset: built.composition, presetName: AVAssetExportPresetHighestQuality) else {
-            throw LiveTakeError.exportFailed("this Mac cannot export the video")
-        }
-        session.videoComposition = built.videoComposition
-        session.audioMix = built.audioMix
-        session.outputURL = output
-        session.outputFileType = .mp4
-        session.shouldOptimizeForNetworkUse = true
+        let size = CompositionBuilder.exportSize
+        let built = try await CompositionBuilder.build(montage: montage, clips: clips, music: music, renderSize: size)
+        let composition = built.composition
+        let total = max(0.001, composition.duration.seconds)
         try? FileManager.default.removeItem(at: output)
 
-        let ticker = Task {
-            while !Task.isCancelled {
-                progress?(Double(session.progress))
-                try? await Task.sleep(nanoseconds: 200_000_000)
+        let reader = try AVAssetReader(asset: composition)
+        let videoTracks = composition.tracks(withMediaType: .video)
+        let videoOut = AVAssetReaderVideoCompositionOutput(videoTracks: videoTracks, videoSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        ])
+        videoOut.videoComposition = built.videoComposition
+        videoOut.alwaysCopiesSampleData = false
+        guard reader.canAdd(videoOut) else { throw LiveTakeError.exportFailed("cannot read the edit") }
+        reader.add(videoOut)
+
+        var audioOut: AVAssetReaderAudioMixOutput?
+        let audioTracks = composition.tracks(withMediaType: .audio)
+        if !audioTracks.isEmpty {
+            let out = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: 48_000,
+                AVNumberOfChannelsKey: 2,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsBigEndianKey: false,
+                AVLinearPCMIsNonInterleaved: false,
+            ])
+            out.audioMix = built.audioMix
+            if reader.canAdd(out) { reader.add(out); audioOut = out }
+        }
+
+        let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
+        writer.shouldOptimizeForNetworkUse = true
+        let videoIn = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: Int(size.width),
+            AVVideoHeightKey: Int(size.height),
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: 16_000_000,
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                AVVideoMaxKeyFrameIntervalKey: 60,
+            ] as [String: Any],
+        ])
+        videoIn.expectsMediaDataInRealTime = false
+        writer.add(videoIn)
+        var audioIn: AVAssetWriterInput?
+        if audioOut != nil {
+            let a = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 48_000,
+                AVNumberOfChannelsKey: 2,
+                AVEncoderBitRateKey: 192_000,
+            ])
+            a.expectsMediaDataInRealTime = false
+            writer.add(a)
+            audioIn = a
+        }
+
+        guard reader.startReading() else {
+            throw LiveTakeError.exportFailed(reader.error?.localizedDescription ?? "reader")
+        }
+        guard writer.startWriting() else {
+            reader.cancelReading()
+            throw LiveTakeError.exportFailed(writer.error?.localizedDescription ?? "writer")
+        }
+        writer.startSession(atSourceTime: .zero)
+
+        let box = ProgressBox(total: total, report: progress)
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await pump(videoOut, into: videoIn, queue: "livetake.export.video", progress: box) }
+            if let audioOut, let audioIn {
+                group.addTask { await pump(audioOut, into: audioIn, queue: "livetake.export.audio", progress: nil) }
             }
         }
-        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            session.exportAsynchronously { c.resume() }
+        if reader.status == .failed {
+            writer.cancelWriting()
+            throw LiveTakeError.exportFailed(reader.error?.localizedDescription ?? "reading failed")
         }
-        ticker.cancel()
-        if session.status != .completed {
-            throw LiveTakeError.exportFailed(session.error?.localizedDescription ?? "status \(session.status.rawValue)")
+        await writer.finishWriting()
+        if writer.status != .completed {
+            throw LiveTakeError.exportFailed(writer.error?.localizedDescription ?? "writing failed")
         }
         progress?(1)
+    }
+
+    final class ProgressBox: @unchecked Sendable {
+        let total: Double
+        let report: (@Sendable (Double) -> Void)?
+        private var last = 0.0
+        init(total: Double, report: (@Sendable (Double) -> Void)?) { self.total = total; self.report = report }
+        func update(_ t: Double) {
+            let p = min(0.99, max(0, t / total))
+            if p - last >= 0.01 { last = p; report?(p) }
+        }
+    }
+
+    private static func pump(_ output: AVAssetReaderOutput, into input: AVAssetWriterInput, queue: String,
+                             progress: ProgressBox?) async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            let q = DispatchQueue(label: queue, qos: .utility)
+            var finished = false
+            input.requestMediaDataWhenReady(on: q) {
+                guard !finished else { return }
+                while input.isReadyForMoreMediaData {
+                    if let buffer = output.copyNextSampleBuffer() {
+                        progress?.update(CMSampleBufferGetPresentationTimeStamp(buffer).seconds)
+                        if !input.append(buffer) {
+                            finished = true
+                            input.markAsFinished()
+                            done.resume()
+                            return
+                        }
+                    } else {
+                        finished = true
+                        input.markAsFinished()
+                        done.resume()
+                        return
+                    }
+                }
+            }
+        }
     }
 }

@@ -106,7 +106,8 @@ final class PlannerTests: XCTestCase {
         let m = CutPlanner.plan(music: music, clips: clips())
         let counts = m.shots.map(\.beatCount)
         XCTAssertGreaterThan(Set(counts).count, 1, "all shots have the same length: \(counts)")
-        for i in 2..<counts.count {
+        // The last shot is cut to fit the 30 s, so it is left out of the rule.
+        for i in 2..<(counts.count - 1) {
             XCTAssertFalse(counts[i] == counts[i - 1] && counts[i] == counts[i - 2], "3 equal in a row: \(counts)")
         }
     }

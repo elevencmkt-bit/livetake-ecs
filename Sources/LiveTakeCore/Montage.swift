@@ -62,7 +62,7 @@ public struct PlanOptions: Sendable {
     public var maxShot: Double
     public var seed: UInt64
 
-    public init(maxDuration: Double = 30, minShot: Double = 0.6, maxShot: Double = 4.5, seed: UInt64 = 0) {
+    public init(maxDuration: Double = 30, minShot: Double = 0.4, maxShot: Double = 4.5, seed: UInt64 = 0) {
         self.maxDuration = maxDuration
         self.minShot = minShot
         self.maxShot = maxShot
@@ -191,8 +191,11 @@ public enum CutPlanner {
         }
         let m = min(1, max(0, motion * 1.4))
         let maxCount = Swift.max(1, Int(options.maxShot / Swift.max(0.2, beatInterval)))
-        choices = choices.filter { $0.0 <= maxCount }
-        if choices.isEmpty { choices = [(maxCount, 1)] }
+        // Fast tracks: a shot needs at least `minShot` seconds to read.
+        let minCount = Swift.max(1, Int((options.minShot / Swift.max(0.05, beatInterval) - 1e-6).rounded(.up)))
+        if minCount > 1 { choices = choices.map { ($0.0 + minCount - 1, $0.1) } }
+        choices = choices.filter { $0.0 <= Swift.max(maxCount, minCount) }
+        if choices.isEmpty { choices = [(Swift.max(minCount, Swift.min(maxCount, 2)), 1)] }
         // Motion bias: longer shots for action.
         let minC = Double(choices.map { $0.0 }.min()!), maxC = Double(choices.map { $0.0 }.max()!)
         choices = choices.map { c in
