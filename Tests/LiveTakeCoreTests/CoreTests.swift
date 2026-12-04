@@ -163,7 +163,10 @@ final class PlannerTests: XCTestCase {
                 XCTAssertLessThanOrEqual(overlap, 0.26 * min(a.duration, b.duration) + 1e-6, "\(a.clipID) repeated")
             }
         }
-        for (x, y) in zip(m.shots, m.shots.dropFirst()) { XCTAssertNotEqual(x.clipID, y.clipID) }
+        // With enough clips, the same clip never appears twice in a row.
+        let full = CutPlanner.plan(music: music, clips: clips())
+        XCTAssertGreaterThan(full.totalDuration, 20)
+        for (x, y) in zip(full.shots, full.shots.dropFirst()) { XCTAssertNotEqual(x.clipID, y.clipID) }
     }
 
     func testFewShortClipsStillWork() {
