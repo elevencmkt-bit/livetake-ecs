@@ -120,8 +120,6 @@ public enum CutPlanner {
         var skipped = 0
         var forcedShorter = false
         var lastCounts: [Int] = []
-        var uses: [String: Int] = [:]
-        let maxUses = 3
 
         while beatIndex < beats.count - 1, beats[beatIndex] < endLimit - options.minShot {
             let clip = order[k % order.count]
@@ -148,13 +146,13 @@ public enum CutPlanner {
                 if let e = endTime(c + 1), e <= endLimit + 0.05 { count = c + 1; duration = e - beats[beatIndex] }
             }
             // Fresh material only (≤25% overlap with what is already in): the planned clip first,
-            // then the others; avoid the same clip twice in a row; at most `maxUses` per clip.
+            // then the others; avoid the same clip twice in a row.
             var pick: (clip: ClipAnalysis, seg: Segment)?
             search: for pass in 0..<2 {
                 for off in 0..<order.count {
                     let c = order[(k - 1 + off) % order.count]
                     if pass == 0, order.count > 1, c.id == shots.last?.clipID { continue }
-                    guard duration <= c.duration + 1e-6, uses[c.id, default: 0] < maxUses else { continue }
+                    guard duration <= c.duration + 1e-6 else { continue }
                     if let seg = SegmentPicker.bestSegment(in: c, duration: duration, avoiding: used[c.id] ?? []) {
                         pick = (c, seg)
                         break search
@@ -170,7 +168,6 @@ public enum CutPlanner {
             forcedShorter = false
             let seg = pick.seg
             used[pick.clip.id, default: []].append(seg.start...seg.end)
-            uses[pick.clip.id, default: 0] += 1
             shots.append(Shot(clipID: pick.clip.id, sourceStart: seg.start, duration: duration,
                               cropX: seg.focusX, beatCount: count))
             lastCounts.append(count)
