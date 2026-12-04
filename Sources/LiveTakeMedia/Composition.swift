@@ -24,6 +24,9 @@ public enum CompositionBuilder {
     }
 
     struct Source {
+        /// Kept alive on purpose: a track only holds a weak reference to its asset, and
+        /// inserting from a track whose asset is gone fails (-11800 / -12780).
+        let asset: AVURLAsset
         let track: AVAssetTrack
         let size: CGSize
         let transform: CGAffineTransform
@@ -47,7 +50,7 @@ public enum CompositionBuilder {
                 let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
                 guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw LiveTakeError.noVideo(url) }
                 let (size, transform) = try await track.load(.naturalSize, .preferredTransform)
-                sources[shot.clipID] = Source(track: track, size: size, transform: transform)
+                sources[shot.clipID] = Source(asset: asset, track: track, size: size, transform: transform)
             }
             let src = sources[shot.clipID]!
             let range = CMTimeRange(start: CMTime(seconds: shot.sourceStart, preferredTimescale: ts),
