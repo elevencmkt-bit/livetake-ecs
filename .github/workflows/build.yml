@@ -35,6 +35,9 @@ jobs:
         run: |
           CLI="$(swift build -c release --show-bin-path)/livetake-cli"
           "$CLI" screenshot dist/LiveTake-editor.png
+          # Screenshot also printed in the log (base64) so it can be read without downloading artifacts.
+          sips -Z 1440 dist/LiveTake-editor.png --out "$RUNNER_TEMP/small.png" >/dev/null
+          echo "----BEGIN SCREENSHOT----"; base64 -i "$RUNNER_TEMP/small.png" | fold -w 2000; echo "----END SCREENSHOT----"
       - uses: actions/upload-artifact@v4
         with:
           name: LiveTake

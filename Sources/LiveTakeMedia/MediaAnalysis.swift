@@ -77,7 +77,8 @@ public enum ClipAnalyzer {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 320, height: 320)
-        let tol = CMTime(value: 1, timescale: 30)
+        // A little tolerance lets the decoder use nearby frames instead of seeking exactly (much faster on 4K).
+        let tol = CMTime(value: 1, timescale: 8)
         generator.requestedTimeToleranceBefore = tol
         generator.requestedTimeToleranceAfter = tol
 

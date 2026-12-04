@@ -153,6 +153,19 @@ final class PlannerTests: XCTestCase {
         XCTAssertGreaterThan(variants.count, 1)
     }
 
+    func testNoMomentIsRepeated() {
+        let cs = (0..<3).map { fakeClip("R\($0)", duration: 5, recorded: Double($0)) }
+        let m = CutPlanner.plan(music: music, clips: cs)
+        XCTAssertFalse(m.shots.isEmpty)
+        for (i, a) in m.shots.enumerated() {
+            for b in m.shots[(i + 1)...] where b.clipID == a.clipID {
+                let overlap = max(0, min(a.sourceEnd, b.sourceEnd) - max(a.sourceStart, b.sourceStart))
+                XCTAssertLessThanOrEqual(overlap, 0.26 * min(a.duration, b.duration) + 1e-6, "\(a.clipID) repeated")
+            }
+        }
+        for (x, y) in zip(m.shots, m.shots.dropFirst()) { XCTAssertNotEqual(x.clipID, y.clipID) }
+    }
+
     func testFewShortClipsStillWork() {
         let cs = [fakeClip("A", duration: 3), fakeClip("B", duration: 2.5)]
         let m = CutPlanner.plan(music: music, clips: cs)

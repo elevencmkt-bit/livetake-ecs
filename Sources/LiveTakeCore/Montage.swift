@@ -93,8 +93,8 @@ public enum CutPlanner {
         }
         let beats = music.beats
 
-        // How much video the clips can give (each clip can be used up to ~2 times).
-        let material = usable.reduce(0) { $0 + max(0, $1.duration - 2 * SegmentPicker.edgeGuard) * 1.6 }
+        // How much video the clips can give without repeating a moment (25% overlap allowed).
+        let material = usable.reduce(0) { $0 + max(0, $1.duration - 2 * SegmentPicker.edgeGuard) * 1.25 }
         var target = min(options.maxDuration, material)
 
         // Where in the track: a downbeat window with high energy that rises toward the end.
@@ -118,15 +118,19 @@ public enum CutPlanner {
         var beatIndex = startBeat
         var k = 0
         var skipped = 0
+        var forcedShorter = false
         var lastCounts: [Int] = []
+        var uses: [String: Int] = [:]
+        let maxUses = 3
 
-        while beatIndex < beats.count - 1, beats[beatIndex] < endLimit - options.minShot, skipped < order.count {
+        while beatIndex < beats.count - 1, beats[beatIndex] < endLimit - options.minShot {
             let clip = order[k % order.count]
             k += 1
             let section = music.section(atBeat: beatIndex)
             let motion = clip.meanMotion(0, clip.duration)
             var count = pickBeatCount(section: section, motion: motion, beatInterval: music.beatInterval,
                                       options: options, recent: lastCounts, rng: &rng)
+            if forcedShorter { count = max(1, count - skipped) }
 
             // Fit inside the remaining time, the beat grid and the clip.
             func endTime(_ c: Int) -> Double? {
@@ -143,13 +147,31 @@ public enum CutPlanner {
                 while let e = endTime(c + 1), e - beats[beatIndex] < options.minShot { c += 1 }
                 if let e = endTime(c + 1), e <= endLimit + 0.05 { count = c + 1; duration = e - beats[beatIndex] }
             }
-            guard duration <= clip.duration + 1e-6 else { skipped += 1; continue }
-            let seg = SegmentPicker.bestSegment(in: clip, duration: duration, avoiding: used[clip.id] ?? [])
-                ?? SegmentPicker.bestSegment(in: clip, duration: duration)
-            guard let seg else { skipped += 1; continue }
+            // Fresh material only (≤25% overlap with what is already in): the planned clip first,
+            // then the others; avoid the same clip twice in a row; at most `maxUses` per clip.
+            var pick: (clip: ClipAnalysis, seg: Segment)?
+            search: for pass in 0..<2 {
+                for off in 0..<order.count {
+                    let c = order[(k - 1 + off) % order.count]
+                    if pass == 0, order.count > 1, c.id == shots.last?.clipID { continue }
+                    guard duration <= c.duration + 1e-6, uses[c.id, default: 0] < maxUses else { continue }
+                    if let seg = SegmentPicker.bestSegment(in: c, duration: duration, avoiding: used[c.id] ?? []) {
+                        pick = (c, seg)
+                        break search
+                    }
+                }
+            }
+            guard let pick else {
+                // Shorter shot may still fit somewhere; otherwise the clips are used up and the video ends here.
+                if count > 1, skipped < 3 { skipped += 1; k -= 1; forcedShorter = true; continue }
+                break
+            }
             skipped = 0
-            used[clip.id, default: []].append(seg.start...seg.end)
-            shots.append(Shot(clipID: clip.id, sourceStart: seg.start, duration: duration,
+            forcedShorter = false
+            let seg = pick.seg
+            used[pick.clip.id, default: []].append(seg.start...seg.end)
+            uses[pick.clip.id, default: 0] += 1
+            shots.append(Shot(clipID: pick.clip.id, sourceStart: seg.start, duration: duration,
                               cropX: seg.focusX, beatCount: count))
             lastCounts.append(count)
             beatIndex += count

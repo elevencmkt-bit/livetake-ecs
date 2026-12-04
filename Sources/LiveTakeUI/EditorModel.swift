@@ -196,6 +196,9 @@ public final class EditorModel: ObservableObject {
         m.seed = seed
         lastTimings["edit"] = Date().timeIntervalSince(start)
         history.commit(m)
+        if m.totalDuration < maxDuration - 1.5 {
+            notice = String(format: "The clips give %.0f s without repeating a moment. Add clips for a longer video.", m.totalDuration)
+        }
         selectedShotID = m.shots.first?.id
         replaceAttempts = [:]
         refreshPreview(seekTo: 0)
