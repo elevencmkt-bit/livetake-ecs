@@ -204,9 +204,9 @@ public enum CutPlanner {
                               options: PlanOptions, recent: [Int], rng: inout SplitMix64) -> Int {
         var choices: [(Int, Double)]
         switch section {
-        case .calm: choices = [(2, 1.0), (3, 0.8), (4, 1.0)]
-        case .build: choices = [(1, 0.6), (2, 1.2), (3, 0.6)]
-        case .peak: choices = [(1, 1.2), (2, 1.0)]
+        case .calm: choices = [(2, 0.8), (3, 1.0), (4, 1.0)]
+        case .build: choices = [(1, 0.4), (2, 1.2), (3, 0.8)]
+        case .peak: choices = [(1, 0.9), (2, 1.2)]
         }
         let m = min(1, max(0, motion * 1.4))
         let maxCount = Swift.max(1, Int(options.maxShot / Swift.max(0.2, beatInterval)))

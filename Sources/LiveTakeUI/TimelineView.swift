@@ -21,7 +21,7 @@ struct TimelinePanel: View {
             .padding(.horizontal, 14)
             .frame(height: 34)
 
-            ScrollView(.horizontal, showsIndicators: true) {
+            MaybeScroll(axis: .horizontal) {
                 let span = max(model.montage.totalDuration, model.maxDuration) + 1
                 let width = CGFloat(span * model.zoom)
                 ZStack(alignment: .topLeading) {

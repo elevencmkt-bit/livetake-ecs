@@ -135,3 +135,36 @@ func formatTime(_ t: Double, tenths: Bool = true) -> String {
     let s = t - Double(m * 60)
     return tenths ? String(format: "%02d:%04.1f", m, s) : String(format: "%d:%02d", m, Int(s))
 }
+
+// MARK: - Snapshot mode (CI screenshots: the offscreen renderer leaves ScrollViews empty)
+
+private struct SnapshotModeKey: EnvironmentKey { static let defaultValue = false }
+
+extension EnvironmentValues {
+    public var snapshotMode: Bool {
+        get { self[SnapshotModeKey.self] }
+        set { self[SnapshotModeKey.self] = newValue }
+    }
+}
+
+/// ScrollView in the app, plain stack in snapshots.
+struct MaybeScroll<Content: View>: View {
+    let axis: Axis.Set
+    var showsIndicators = true
+    @ViewBuilder let content: () -> Content
+    @Environment(\.snapshotMode) private var snapshot
+
+    var body: some View {
+        if snapshot {
+            if axis == .horizontal {
+                HStack(alignment: .top, spacing: 0) { content(); Spacer(minLength: 0) }
+                    .frame(maxWidth: .infinity, alignment: .leading).clipped()
+            } else {
+                VStack(spacing: 0) { content(); Spacer(minLength: 0) }
+                    .frame(maxHeight: .infinity, alignment: .top).clipped()
+            }
+        } else {
+            ScrollView(axis, showsIndicators: showsIndicators) { content() }
+        }
+    }
+}

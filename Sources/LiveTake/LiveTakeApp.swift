@@ -10,7 +10,7 @@ struct LiveTakeApp: App {
     var body: some Scene {
         WindowGroup("LiveTake") {
             EditorView(model: model)
-                .frame(minWidth: 1180, minHeight: 760)
+                .frame(minWidth: 1180, minHeight: 780)
                 .preferredColorScheme(.dark)
         }
         .windowStyle(.hiddenTitleBar)

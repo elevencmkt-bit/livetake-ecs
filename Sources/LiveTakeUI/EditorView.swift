@@ -23,7 +23,7 @@ public struct EditorView: View {
                 InspectorPanel(model: model).frame(width: 268)
             }
             Divider().overlay(Theme.line)
-            TimelinePanel(model: model).frame(height: 236)
+            TimelinePanel(model: model).frame(height: 226)
         }
         .background(Theme.bg)
         .foregroundStyle(Theme.ink)
@@ -126,7 +126,7 @@ struct MediaPanel: View {
                 } label: { Label("Add clips", systemImage: "plus") }
                     .buttonStyle(PillButtonStyle())
             }
-            ScrollView {
+            MaybeScroll(axis: .vertical) {
                 if model.clips.isEmpty {
                     DropHint(icon: "film.stack", text: "Drag 3–8 short clips here\n(MP4 / MOV from the camera)")
                 } else {
@@ -347,6 +347,12 @@ struct InspectorPanel: View {
     @ObservedObject var model: EditorModel
 
     var body: some View {
+        MaybeScroll(axis: .vertical, showsIndicators: false) { content.padding(14) }
+            .frame(maxHeight: .infinity, alignment: .top)
+            .background(Theme.panel)
+    }
+
+    @ViewBuilder var content: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let i = model.selectedIndex {
                 let shot = model.montage.shots[i]
@@ -401,7 +407,6 @@ struct InspectorPanel: View {
                     range: 0...1,
                     onEditingEnded: { model.endLive() })
 
-                Spacer()
                 HStack(spacing: 6) {
                     Button { model.duplicateShot(shot.id) } label: { Label("Duplicate", systemImage: "plus.square.on.square").frame(maxWidth: .infinity) }
                         .buttonStyle(PillButtonStyle())
@@ -415,13 +420,10 @@ struct InspectorPanel: View {
                      ? "When clips and music are in, the AI cuts them on the beat: calm parts get longer shots, the drop gets quick cuts."
                      : "Click a shot on the timeline to adjust it.")
                     .font(.system(size: 12)).foregroundStyle(Theme.soft)
-                Spacer()
             }
+            Divider().overlay(Theme.line)
             TimingsView(model: model)
         }
-        .padding(14)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(Theme.panel)
     }
 }
 

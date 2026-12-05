@@ -100,8 +100,8 @@ case "screenshot":
         let model = EditorModel.demo()
         let view = EditorView(model: model)
             .frame(width: 1440, height: 900)
-            .preferredColorScheme(.dark)
             .environment(\.colorScheme, .dark)
+            .environment(\.snapshotMode, true)
         let renderer = ImageRenderer(content: view)
         renderer.scale = 2
         guard let cg = renderer.cgImage else { fail("render failed") }
