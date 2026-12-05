@@ -31,7 +31,7 @@ public final class ProjectLibrary: ObservableObject {
     public let folder: URL
     public let isDemo: Bool
 
-    public static var defaultFolder: URL {
+    nonisolated public static var defaultFolder: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("LiveTake/Projects", isDirectory: true)
     }

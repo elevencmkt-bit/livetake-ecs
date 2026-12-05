@@ -2,14 +2,31 @@
 
 Mac app by Eleven Creative Studio: short 9:16 videos (up to 30 s) from a few 4K clips, cut on the beat of a music track, with an editable timeline. Runs next to LiveFrame ECS on the same Mac.
 
-## What it does (stage 1a)
+## What it does
 
+**Projects (home screen).** Every project is listed with its cover, like LiveFrame's events: New project, Open, Rename, Delete (with confirmation; the project goes to the Trash, the clips are never touched). A project keeps the clips (where they are on the Mac, plus what the AI read from them), the track, the edit and the look, and reopens where it was left. Saved automatically in `~/Library/Application Support/LiveTake/Projects`.
+
+**Stage 1 · the AI edit (approved, unchanged).**
 1. Drop 3–8 short clips and a music track (or use the generated test beat to try it).
 2. The AI reads the track (beats, the "1" of each bar, energy: calm, build-up, drop) and each clip (movement, camera shake, focus, exposure, faces, where the interest is, and the macOS image quality score on macOS 15+). Everything runs on the Mac, no paid API, no internet.
 3. It builds the first edit on the beat: calm parts get longer shots (2–4 beats), the drop gets quick cuts (1–2 beats), shots with action get more time, never three shots in a row with the same length, the best shot opens, the rest follow the recording time. Up to 30 s.
-4. Editable timeline: drag to reorder, drag the edges to trim (cuts snap to the beat), "Swap this shot" asks the AI for another moment of the same length without touching the rest, framing left/center/right or any position, duplicate, remove, undo/redo. "New edit" gives a new variation.
-5. The preview plays the original files with the cuts and framing applied live (nothing is rendered), so every change shows immediately.
-6. Export 9:16, 1080×1920, H.264 + AAC, to Movies › LiveTake.
+4. Editable timeline: drag to reorder, drag the edges to trim (cuts snap to the beat), "Swap this shot", framing left/center/right or any position, duplicate, remove, undo/redo, "New edit".
+
+**Stage 2 · treatment, effects, text, output.** The inspector has three tabs:
+- **Edit** (the selected shot): as before, plus *Flash on this cut* and *Dynamic zoom* per shot.
+- **Color** (the clip of the selected shot, all its shots): S-Log conversion on/off for this clip, LUT filters (import `.cube`, tiles show the clip through each LUT, intensity), exposure, contrast, highlights, shadows, saturation, temperature, tint; Reset, Copy to all clips, Before/after.
+- **Video** (the whole project): colour conversion *None / S-Log2 → Rec.709 / S-Log3 → Rec.709*, fade in, fade out, flash on all cuts, Dynamic zoom on all shots and its strength, title and end card (both off by default), output sharpness (25% by default, 0 = off) and the export size.
+
+Order of the treatment, every frame: framing 9:16 + zoom → S-Log conversion → light and colour → creative LUT → sharpness → fades / flash → text.
+
+- **S-Log conversion** is computed in code from Sony's published curves and gamuts (S-Log2 + S-Gamut, S-Log3 + S-Gamut3.Cine), with a soft highlight roll-off; no third-party LUT file is shipped. If the camera's metadata says S-Log (the `M01.XML` next to the clip, or the same XML inside the file), the app suggests turning it on.
+- **Flash** peaks exactly on the cut (cuts sit on the beat); **fades** go to/from black with the music; **Dynamic zoom** starts 8% closer (adjustable 3–15%) and opens to the whole frame by the end of the shot.
+- **Before / after** (⌘B): split screen, original on the left, treated on the right.
+- The preview plays the original files; colour, effects and text are drawn on the GPU per frame, so every change shows immediately (nothing is rendered ahead).
+
+**Export 9:16** to Movies › LiveTake, with the estimated size shown before exporting:
+- 1080×1920, H.264, 16 Mb/s (default, for social media): about 61 MB for 30 s.
+- 2160×3840, HEVC, 28 Mb/s: about 107 MB for 30 s. From a horizontal 4K clip the 9:16 window has about 1215×2160 real pixels, so the 4K file keeps all the detail there is, scaled up.
 
 ![LiveTake editor](docs/editor.png)
 
@@ -28,13 +45,13 @@ A real Apple Silicon Mac should be faster than the virtual one. The app shows th
 ## Build
 
 - On the Mac: double-click `Montar LiveTake.command` (needs Apple's Command Line Tools, free). The DMG lands on the Desktop.
-- CI (GitHub Actions, macOS): tests, the DMG, a sample export from generated 4K clips with the timings, and a screenshot of the editor, as the "LiveTake" artifact of each run.
+- CI (GitHub Actions, macOS): tests, the DMG, sample exports from generated 4K clips with the timings (plain, with the full look, and 4K HEVC), and screenshots (editor, color, video, export, projects), as the "LiveTake" artifact of each run.
 
 ## Layout
 
-- `Sources/LiveTakeCore`: music analysis, shot picking, the AI edit, timeline edits, undo (pure Swift, unit tested).
-- `Sources/LiveTakeMedia`: reading clips and music, live composition, export (AVFoundation, Vision).
-- `Sources/LiveTakeUI`: the editor (SwiftUI).
+- `Sources/LiveTakeCore`: music analysis, shot picking, the AI edit, timeline edits, undo, colour science (S-Log), .cube reader, effect timing, the project file (pure Swift, unit tested).
+- `Sources/LiveTakeMedia`: reading clips and music, live composition, the frame renderer (Core Image), text, LUT library, S-Log detection, export (AVFoundation, Vision).
+- `Sources/LiveTakeUI`: projects and the editor (SwiftUI).
 - `Sources/livetake-cli`: headless tool for CI (auto-edit with timings, screenshot, test beat, generated clips).
 
 The test beat is generated in code and is only for trying the app. Client videos always use a licensed track that Levi chooses.
