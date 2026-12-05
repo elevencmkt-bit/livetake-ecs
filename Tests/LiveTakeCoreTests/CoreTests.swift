@@ -300,11 +300,12 @@ final class TimelineEditTests: XCTestCase {
         // Shots before it untouched; shots after it unchanged, only later.
         XCTAssertEqual(Array(m.shots[0..<2]), Array(before.shots[0..<2]))
         XCTAssertEqual(Array(m.shots[3...]), Array(before.shots[2...]))
-        // Every cut still on a beat.
+        // Every cut still on a beat. The new cut is exact; the later ones move by whole beats,
+        // and detected beats can differ by one analysis hop (23 ms, less than a frame).
         for k in m.shots.indices {
             let end = m.musicStart + m.startTime(of: k) + m.shots[k].duration
             let b = music.nearestBeat(to: end)!
-            XCTAssertLessThan(abs(music.beats[b] - end), 0.01, "cut after shot \(k)")
+            XCTAssertLessThan(abs(music.beats[b] - end), k <= 2 ? 0.001 : 0.04, "cut after shot \(k)")
         }
         // One undo step brings the edit back.
         var h = EditHistory(before)
