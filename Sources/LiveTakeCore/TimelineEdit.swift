@@ -28,6 +28,26 @@ public enum TimelineEdit {
         m.shots[i].cropX = min(1, max(0, x))
     }
 
+    /// Flash on the cut into shot `i` (or on every cut when `i` is nil).
+    public static func setFlash(_ m: inout Montage, at i: Int?, _ on: Bool) {
+        if let i {
+            guard m.shots.indices.contains(i) else { return }
+            m.shots[i].flash = on
+        } else {
+            for k in m.shots.indices { m.shots[k].flash = on }
+        }
+    }
+
+    /// Dynamic Zoom on shot `i` (or on every shot when `i` is nil).
+    public static func setZoom(_ m: inout Montage, at i: Int?, _ on: Bool) {
+        if let i {
+            guard m.shots.indices.contains(i) else { return }
+            m.shots[i].zoom = on
+        } else {
+            for k in m.shots.indices { m.shots[k].zoom = on }
+        }
+    }
+
     /// Moves the in-point inside the source clip, keeping the length (slip).
     public static func slip(_ m: inout Montage, at i: Int, sourceStart: Double, clipDuration: Double) {
         guard m.shots.indices.contains(i) else { return }

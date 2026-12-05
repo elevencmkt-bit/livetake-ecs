@@ -6,8 +6,9 @@ import LiveTakeUI
 import SwiftUI
 
 // livetake-cli: headless helper used by CI and for measuring times on a Mac.
-//   livetake-cli auto-edit <clips folder> <music file> <out.mp4> [seed]
-//   livetake-cli screenshot <out.png>
+//   livetake-cli auto-edit <clips folder> <music file> <out.mp4> [seed] [--4k] [--slog2] [--effects]
+//   livetake-cli screenshot <out.png> [editor|color|video|export|projects]
+//   livetake-cli lut-test <out.cube>          (a warm test LUT, generated)
 //   livetake-cli test-track <out.wav>
 //   livetake-cli demo-clips <folder> [count]
 
@@ -40,12 +41,33 @@ case "demo-clips":
         print(url.lastPathComponent)
     }
 
+case "lut-test":
+    guard args.count >= 3 else { fail("usage: livetake-cli lut-test <out.cube>") }
+    var text = "TITLE \"Warm test\"\nLUT_3D_SIZE 17\n"
+    for b in 0..<17 { for g in 0..<17 { for r in 0..<17 {
+        let x = [Double(r) / 16, Double(g) / 16, Double(b) / 16]
+        text += String(format: "%.6f %.6f %.6f\n", min(1, x[0] * 1.06 + 0.02), x[1], x[2] * 0.88)
+    } } }
+    try text.write(to: URL(fileURLWithPath: args[2]), atomically: true, encoding: .utf8)
+    print("ok")
+
 case "auto-edit":
-    guard args.count >= 5 else { fail("usage: livetake-cli auto-edit <clips folder> <music> <out.mp4> [seed]") }
-    let dir = URL(fileURLWithPath: args[2])
-    let music = URL(fileURLWithPath: args[3])
-    let out = URL(fileURLWithPath: args[4])
-    let seed = args.count >= 6 ? UInt64(args[5]) ?? 0 : 0
+    let positional = args.filter { !$0.hasPrefix("--") }
+    let flags = Set(args.filter { $0.hasPrefix("--") })
+    guard positional.count >= 5 else { fail("usage: livetake-cli auto-edit <clips folder> <music> <out.mp4> [seed] [--4k] [--slog2] [--effects]") }
+    let dir = URL(fileURLWithPath: positional[2])
+    let music = URL(fileURLWithPath: positional[3])
+    let out = URL(fileURLWithPath: positional[4])
+    let seed = positional.count >= 6 ? UInt64(positional[5]) ?? 0 : 0
+    let quality: ExportQuality = flags.contains("--4k") ? .uhd4K : .hd1080
+    var look = ProjectLook()
+    if flags.contains("--slog2") { look.logProfile = .sLog2 }
+    if flags.contains("--effects") {
+        look.fadeIn = true
+        look.fadeOut = true
+        look.title = TextCard(enabled: true, line1: "LiveTake test", line2: "generated clips")
+        look.endCard = TextCard(enabled: true, line1: "Eleven Creative Studio", line2: "elevencreativestudio.com")
+    }
     let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
         .filter { ["mp4", "mov", "m4v"].contains($0.pathExtension.lowercased()) }
         .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
@@ -76,29 +98,59 @@ case "auto-edit":
     }
 
     let t2 = Date()
-    let montage = CutPlanner.plan(music: track, clips: analyses, options: PlanOptions(seed: seed))
+    var montage = CutPlanner.plan(music: track, clips: analyses, options: PlanOptions(seed: seed))
+    if flags.contains("--effects") {
+        for k in montage.shots.indices {
+            montage.shots[k].flash = k % 2 == 1
+            montage.shots[k].zoom = true
+        }
+        var c = ClipLook()
+        c.exposure = 0.2
+        c.contrast = 0.2
+        c.temperature = 0.15
+        for a in analyses { look.clips[a.id] = c }
+    }
+    let inputs = LookInputs(look: look)
     print("edit: \(montage.shots.count) shots, \(String(format: "%.2f", montage.totalDuration)) s, music from \(String(format: "%.2f", montage.musicStart)) s — \(seconds(since: t2))")
     for (i, s) in montage.shots.enumerated() {
         print(String(format: "  %2d  %@  in %.2f  %.2f s  %d beats  crop %.2f", i + 1, s.clipID, s.sourceStart, s.duration, s.beatCount, s.cropX))
     }
 
     let t3 = Date()
-    _ = try await CompositionBuilder.build(montage: montage, clips: clips, music: music, renderSize: CompositionBuilder.previewSize)
+    _ = try await CompositionBuilder.build(montage: montage, clips: clips, music: music, renderSize: CompositionBuilder.previewSize,
+                                           inputs: inputs)
     print("preview ready — \(seconds(since: t3))")
     print("folder → preview: \(seconds(since: t0))")
 
     let t4 = Date()
-    try await Exporter.export(montage: montage, clips: clips, music: music, to: out)
-    print("export 1080×1920 — \(seconds(since: t4))")
+    try await Exporter.export(montage: montage, clips: clips, music: music, to: out, inputs: inputs, quality: quality)
+    let bytes = ((try? FileManager.default.attributesOfItem(atPath: out.path))?[.size] as? NSNumber)?.doubleValue ?? 0
+    print("export \(quality.label)\(flags.contains("--slog2") ? " + S-Log2 conversion" : "")\(flags.contains("--effects") ? " + colour, flash, zoom, fades, text" : "") — \(seconds(since: t4)), \(String(format: "%.1f MB (estimated %.1f MB)", bytes / 1e6, quality.estimatedBytes(seconds: montage.totalDuration) / 1e6))")
     print("folder → final file: \(seconds(since: t0))")
 
 case "screenshot":
-    guard args.count >= 3 else { fail("usage: livetake-cli screenshot <out.png>") }
+    guard args.count >= 3 else { fail("usage: livetake-cli screenshot <out.png> [editor|color|video|export|projects]") }
     let out = URL(fileURLWithPath: args[2])
+    let mode = args.count >= 4 ? args[3] : "editor"
     await MainActor.run {
         _ = NSApplication.shared
         let model = EditorModel.demo()
-        let view = EditorView(model: model)
+        let content: AnyView
+        switch mode {
+        case "projects":
+            content = AnyView(ProjectsView(library: ProjectLibrary.demo()))
+        default:
+            switch mode {
+            case "color":
+                model.inspectorTab = .color
+                model.compare = true
+            case "video": model.inspectorTab = .video
+            case "export": model.exportState = .options
+            default: break
+            }
+            content = AnyView(EditorView(model: model, onBack: {}))
+        }
+        let view = content
             .frame(width: 1440, height: 900)
             .environment(\.colorScheme, .dark)
             .environment(\.snapshotMode, true)

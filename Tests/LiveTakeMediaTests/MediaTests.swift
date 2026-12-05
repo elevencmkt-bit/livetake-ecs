@@ -81,4 +81,37 @@ final class MediaTests: XCTestCase {
         let a = try await asset.loadTracks(withMediaType: .audio)
         XCTAssertFalse(a.isEmpty)
     }
+
+    /// The whole look (S-Log2 conversion, colour, flash, zoom, fades, text) and the 4K HEVC file.
+    func testExport4KHEVCWithTheLook() async throws {
+        let music = dir.appendingPathComponent("beat.wav")
+        try SyntheticMedia.writeTestTrack(to: music, seconds: 12)
+        let url = dir.appendingPathComponent("C0001.mov")
+        try await SyntheticMedia.writeClip(to: url, width: 1920, height: 1080, seconds: 4, speed: 0.3)
+        let montage = Montage(shots: [
+            Shot(clipID: "C0001", sourceStart: 0.5, duration: 1.0, zoom: true),
+            Shot(clipID: "C0001", sourceStart: 2.0, duration: 1.0, flash: true),
+        ])
+        var look = ProjectLook()
+        look.logProfile = .sLog2
+        look.fadeIn = true
+        look.fadeOut = true
+        look.title = TextCard(enabled: true, line1: "Test")
+        look.endCard = TextCard(enabled: true, line1: "ECS", line2: "elevencreativestudio.com")
+        var c = ClipLook()
+        c.exposure = 0.3
+        look.clips["C0001"] = c
+        let out = dir.appendingPathComponent("out4k.mp4")
+        try await Exporter.export(montage: montage, clips: ["C0001": url], music: music, to: out,
+                                  inputs: LookInputs(look: look), quality: .uhd4K)
+        let asset = AVURLAsset(url: out)
+        let duration = try await asset.load(.duration).seconds
+        XCTAssertEqual(duration, 2.0, accuracy: 0.15)
+        let v = try await asset.loadTracks(withMediaType: .video).first!
+        let size = try await v.load(.naturalSize)
+        XCTAssertEqual(size.width, 2160)
+        XCTAssertEqual(size.height, 3840)
+        let formats = try await v.load(.formatDescriptions)
+        XCTAssertEqual(formats.first.map { CMFormatDescriptionGetMediaSubType($0) }, kCMVideoCodecType_HEVC)
+    }
 }

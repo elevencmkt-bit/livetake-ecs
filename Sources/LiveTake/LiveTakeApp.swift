@@ -5,11 +5,11 @@ import SwiftUI
 @main
 struct LiveTakeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
-    @StateObject private var model = EditorModel()
+    @StateObject private var library = ProjectLibrary()
 
     var body: some Scene {
         WindowGroup("LiveTake") {
-            EditorView(model: model)
+            RootView(library: library)
                 .frame(minWidth: 1180, minHeight: 780)
                 .preferredColorScheme(.dark)
         }

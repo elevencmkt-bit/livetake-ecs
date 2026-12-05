@@ -13,16 +13,20 @@ public struct ClipItem: Identifiable, Equatable {
     public var analysis: ClipAnalysis?
     public var thumbnail: CGImage?
     public var status: Status
+    /// S-Log found in the camera metadata.
+    public var logHint: LogProfile? = nil
 
     public static func == (a: ClipItem, b: ClipItem) -> Bool {
         a.id == b.id && a.status == b.status && a.analysis == b.analysis && (a.thumbnail == nil) == (b.thumbnail == nil)
+            && a.logHint == b.logHint
     }
 }
 
 /// State of the editor. Everything the views show comes from here.
 @MainActor
 public final class EditorModel: ObservableObject {
-    public enum ExportState: Equatable { case idle, exporting(Double), done(URL, Double), failed(String) }
+    public enum ExportState: Equatable { case idle, options, exporting(Double), done(URL, Double), failed(String) }
+    public enum InspectorTab: String, CaseIterable { case edit = "Edit", color = "Color", video = "Video" }
 
     @Published public private(set) var clips: [ClipItem] = []
     @Published public private(set) var musicURL: URL?
@@ -38,6 +42,19 @@ public final class EditorModel: ObservableObject {
     @Published public var zoom: Double = 46          // points per second on the timeline
     @Published public private(set) var thumbs: [String: CGImage] = [:]
     @Published public private(set) var lastTimings: [String: Double] = [:]
+    /// Conversion, colour per clip, effects, text and output. Changes show on the next frame.
+    @Published public var look = ProjectLook() { didSet { if look != oldValue { lookChanged() } } }
+    /// Split screen: original on the left, treated on the right.
+    @Published public var compare = false { didSet { if compare != oldValue { pushLook() } } }
+    @Published public var inspectorTab: InspectorTab = .edit
+    @Published public private(set) var lutEntries: [LUTLibrary.Entry] = []
+    /// The clips look like S-Log (camera metadata) and the project has no conversion yet.
+    @Published public var logSuggestion: LogProfile?
+    @Published public private(set) var projectName = "Untitled"
+    public private(set) var projectID = UUID()
+    public private(set) var projectCreated = Date()
+    /// Called (debounced) when anything worth saving changes.
+    public var onSave: ((ProjectFile, CGImage?) -> Void)?
 
     public let player = AVPlayer()
     public let isDemo: Bool
@@ -53,6 +70,13 @@ public final class EditorModel: ObservableObject {
     private var analysisQueue: [URL] = []
     private var runningAnalyses = 0
     private var clipsAddedAt: Date?
+    private var renderState: RenderState?
+    private var redrawing = false
+    private var redrawPending = false
+    private var saveTask: Task<Void, Never>?
+    private var suggestionDismissed = false
+    private var lutThumbs: [String: CGImage] = [:]
+    public let lutLibrary: LUTLibrary
 
     public var montage: Montage { history.current }
     public var selectedIndex: Int? { selectedShotID.flatMap { montage.index(of: $0) } }
@@ -64,8 +88,10 @@ public final class EditorModel: ObservableObject {
         FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("LiveTake")
     }
 
-    public init(demo: Bool = false) {
+    public init(demo: Bool = false, lutLibrary: LUTLibrary = .shared) {
         isDemo = demo
+        self.lutLibrary = lutLibrary
+        if !demo { lutEntries = lutLibrary.entries() }
         player.actionAtItemEnd = .pause
         if !demo {
             timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
@@ -86,9 +112,13 @@ public final class EditorModel: ObservableObject {
     public func handleDrop(_ urls: [URL]) {
         let videos = urls.filter { Self.videoExtensions.contains($0.pathExtension.lowercased()) }
         let audio = urls.first { Self.audioExtensions.contains($0.pathExtension.lowercased()) }
+        let cubes = urls.filter { $0.pathExtension.lowercased() == "cube" }
         if !videos.isEmpty { addClips(videos) }
         if let audio { setMusic(audio) }
-        if videos.isEmpty, audio == nil { notice = "Drop video clips (MP4/MOV) or a music file (MP3/M4A/WAV)." }
+        if !cubes.isEmpty { importLUTs(cubes) }
+        if videos.isEmpty, audio == nil, cubes.isEmpty {
+            notice = "Drop video clips (MP4/MOV), a music file (MP3/M4A/WAV) or a LUT (.cube)."
+        }
     }
 
     public func addClips(_ urls: [URL]) {
@@ -102,6 +132,7 @@ public final class EditorModel: ObservableObject {
             analysisQueue.append(url)
         }
         pumpAnalysis()
+        scheduleSave()
     }
 
     public func removeClip(_ id: String) {
@@ -109,6 +140,7 @@ public final class EditorModel: ObservableObject {
         if montage.shots.contains(where: { $0.clipID == id }) {
             apply { m in m.shots.removeAll { $0.clipID == id } }
         }
+        scheduleSave()
     }
 
     /// Two clips at a time, at low priority: LiveFrame keeps the Mac.
@@ -120,7 +152,11 @@ public final class EditorModel: ObservableObject {
             let id = item.id
             Task.detached(priority: .utility) {
                 let thumb = await Thumbnailer.image(url: url, at: 1.0)
-                await MainActor.run { self.update(id) { $0.thumbnail = thumb } }
+                let hint = LogDetector.detect(url: url)
+                await MainActor.run {
+                    self.update(id) { $0.thumbnail = thumb; $0.logHint = hint }
+                    self.suggestConversionIfNeeded()
+                }
                 do {
                     let a = try await ClipAnalyzer.analyze(url: url, id: id)
                     await MainActor.run { self.update(id) { $0.analysis = a; $0.status = .ready } }
@@ -142,6 +178,7 @@ public final class EditorModel: ObservableObject {
     }
 
     private func analysisFinishedIfIdle() {
+        scheduleSave()
         guard !isAnalyzing else { return }
         if let start = clipsAddedAt {
             lastTimings["analysis"] = Date().timeIntervalSince(start)
@@ -162,6 +199,7 @@ public final class EditorModel: ObservableObject {
                 music = analysis
                 waveform = Waveform.peaks(samples, buckets: max(200, Int(analysis.duration * 40)))
                 musicBusy = false
+                scheduleSave()
                 if montage.shots.isEmpty { analysisFinishedIfIdle() } else { refreshPreview() }
             } catch {
                 musicBusy = false
@@ -196,6 +234,7 @@ public final class EditorModel: ObservableObject {
         m.seed = seed
         lastTimings["edit"] = Date().timeIntervalSince(start)
         history.commit(m)
+        scheduleSave()
         if m.totalDuration < maxDuration - 1.5 {
             notice = String(format: "The clips give %.0f s without repeating a moment. Add clips for a longer video.", m.totalDuration)
         }
@@ -209,10 +248,11 @@ public final class EditorModel: ObservableObject {
     public func apply(_ edit: (inout Montage) -> Void) {
         history.apply(edit)
         refreshPreview()
+        scheduleSave()
     }
 
-    public func undo() { history.undo(); refreshPreview() }
-    public func redo() { history.redo(); refreshPreview() }
+    public func undo() { history.undo(); refreshPreview(); scheduleSave() }
+    public func redo() { history.redo(); refreshPreview(); scheduleSave() }
 
     public func beginLive() { if liveBase == nil { liveBase = montage } }
 
@@ -228,6 +268,7 @@ public final class EditorModel: ObservableObject {
         history.finishLive(from: base)
         liveBase = nil
         refreshPreview()
+        scheduleSave()
     }
 
     public func clip(_ id: String) -> ClipItem? { clips.first { $0.id == id } }
@@ -299,8 +340,12 @@ public final class EditorModel: ObservableObject {
             let start = Date()
             do {
                 let built = try await CompositionBuilder.build(montage: m, clips: urls, music: music,
-                                                               renderSize: CompositionBuilder.previewSize)
+                                                               renderSize: CompositionBuilder.previewSize,
+                                                               inputs: lookInputs())
                 guard !Task.isCancelled else { return }
+                // Look may have changed while building.
+                built.state.update(lookInputs())
+                renderState = built.state
                 player.replaceCurrentItem(with: built.playerItem())
                 seek(to: min(time, m.totalDuration))
                 if wasPlaying { player.play() }
@@ -313,6 +358,13 @@ public final class EditorModel: ObservableObject {
 
     // MARK: Export
 
+    /// Opens the export options (resolution, estimated size, sharpness).
+    public func showExportOptions() {
+        guard !montage.shots.isEmpty else { return }
+        player.pause()
+        exportState = .options
+    }
+
     public func export() {
         guard !montage.shots.isEmpty else { return }
         player.pause()
@@ -320,7 +372,10 @@ public final class EditorModel: ObservableObject {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd HH.mm.ss"
-        let out = folder.appendingPathComponent("LiveTake \(f.string(from: Date())).mp4")
+        let quality = look.exportQuality
+        let safeName = projectName.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        let out = folder.appendingPathComponent("\(safeName) \(quality == .uhd4K ? "4K " : "")\(f.string(from: Date())).mp4")
+        let inputs = lookInputs(forExport: true)
         let m = montage
         let urls = Dictionary(uniqueKeysWithValues: clips.map { ($0.id, $0.url) })
         let music = musicURL
@@ -328,14 +383,15 @@ public final class EditorModel: ObservableObject {
         let start = Date()
         Task.detached(priority: .utility) {
             do {
-                try await Exporter.export(montage: m, clips: urls, music: music, to: out) { p in
+                try await Exporter.export(montage: m, clips: urls, music: music, to: out,
+                                          inputs: inputs, quality: quality) { p in
                     Task { @MainActor in
                         if case .exporting = self.exportState { self.exportState = .exporting(p) }
                     }
                 }
                 let secs = Date().timeIntervalSince(start)
                 await MainActor.run {
-                    self.lastTimings["export"] = secs
+                    self.lastTimings[quality == .uhd4K ? "export4K" : "export"] = secs
                     self.exportState = .done(out, secs)
                 }
             } catch {
@@ -346,6 +402,228 @@ public final class EditorModel: ObservableObject {
 
     public func revealInFinder(_ url: URL) {
         NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    // MARK: Look (conversion, colour, effects, text, output)
+
+    public func lookInputs(forExport: Bool = false) -> LookInputs {
+        LookInputs(look: look, luts: lutLibrary.luts(for: look), compare: forExport ? false : compare)
+    }
+
+    private func lookChanged() {
+        pushLook()
+        scheduleSave()
+    }
+
+    /// Sends the look to the frame renderer; when paused, redraws the current frame.
+    private func pushLook() {
+        guard !isDemo else { return }
+        renderState?.update(lookInputs())
+        if player.rate == 0 { redraw() }
+    }
+
+    /// Re-renders the paused frame. Seeks are coalesced so dragging a slider stays smooth.
+    private func redraw() {
+        guard player.currentItem != nil else { return }
+        if redrawing { redrawPending = true; return }
+        redrawing = true
+        let t = CMTime(seconds: currentTime, preferredTimescale: 600)
+        player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.redrawing = false
+                if self.redrawPending {
+                    self.redrawPending = false
+                    self.redraw()
+                }
+            }
+        }
+    }
+
+    public func clipLook(_ clipID: String) -> ClipLook { look.clip(clipID) }
+
+    public func updateClipLook(_ clipID: String, _ change: (inout ClipLook) -> Void) {
+        var c = look.clip(clipID)
+        change(&c)
+        look.clips[clipID] = c
+    }
+
+    /// Same light, colour and LUT on every clip (each keeps its own conversion switch).
+    public func copyLookToAllClips(from clipID: String) {
+        let source = look.clip(clipID)
+        var next = look
+        for c in clips where c.id != clipID {
+            next.clips[c.id] = source.colourOnly(onto: next.clip(c.id))
+        }
+        look = next
+        notice = "Colour of \(clipID) applied to all \(clips.count) clips."
+    }
+
+    public func resetClipLook(_ clipID: String) {
+        updateClipLook(clipID) { c in
+            let keep = c.convert
+            c = ClipLook()
+            c.convert = keep
+        }
+    }
+
+    public func setLogProfile(_ p: LogProfile) {
+        look.logProfile = p
+        if p != .none { logSuggestion = nil }
+    }
+
+    public func dismissLogSuggestion() {
+        logSuggestion = nil
+        suggestionDismissed = true
+    }
+
+    private func suggestConversionIfNeeded() {
+        guard look.logProfile == .none, !suggestionDismissed else { return }
+        let hints = clips.compactMap(\.logHint)
+        guard let first = hints.first else { return }
+        // S-Log2 is what Levi records; it wins when the clips disagree.
+        let pick: LogProfile = hints.contains(.sLog2) ? .sLog2 : first
+        if logSuggestion != pick {
+            logSuggestion = pick
+            notice = "\(hints.count == 1 ? "A clip was" : "\(hints.count) clips were") shot in \(pick.shortLabel). Turn on the conversion in Video › Colour conversion."
+        }
+    }
+
+    // MARK: Effects
+
+    public func setFlash(_ shotID: UUID?, _ on: Bool) {
+        let i = shotID.flatMap { montage.index(of: $0) }
+        if shotID != nil, i == nil { return }
+        apply { TimelineEdit.setFlash(&$0, at: i, on) }
+    }
+
+    public func setZoom(_ shotID: UUID?, _ on: Bool) {
+        let i = shotID.flatMap { montage.index(of: $0) }
+        if shotID != nil, i == nil { return }
+        apply { TimelineEdit.setZoom(&$0, at: i, on) }
+    }
+
+    // MARK: LUTs
+
+    public func importLUTs(_ urls: [URL]) {
+        var last: String?
+        var failed: [String] = []
+        for url in urls {
+            do { last = try lutLibrary.importLUT(from: url) } catch {
+                failed.append("\(url.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+        lutEntries = lutLibrary.entries()
+        lutThumbs = [:]
+        if let last, let i = selectedIndex {
+            let clipID = montage.shots[i].clipID
+            updateClipLook(clipID) { $0.lutID = last; $0.lutAmount = 1 }
+            inspectorTab = .color
+        }
+        if !failed.isEmpty { notice = "Could not import " + failed.joined(separator: " · ") }
+        else if let last { notice = "LUT \((last as NSString).deletingPathExtension) imported." }
+    }
+
+    /// Small frame of the clip through a LUT (filter tiles in the Color tab).
+    public func lutThumb(clipID: String, lutID: String?) -> CGImage? {
+        guard let thumb = clip(clipID)?.thumbnail else { return nil }
+        var c = look.clip(clipID)
+        c.lutID = lutID
+        c.lutAmount = 1
+        let key = "\(clipID)|\(lutID ?? "-")|\(c.hashValue)|\(look.logProfile.rawValue)"
+        if let img = lutThumbs[key] { return img }
+        var l = ProjectLook()
+        l.logProfile = look.logProfile
+        l.sharpen = 0
+        l.clips[clipID] = c
+        var luts: [String: CubeLUT] = [:]
+        if let lutID, let lut = isDemo ? demoLUTs()[lutID] : lutLibrary.lut(lutID) { luts[lutID] = lut }
+        let img = Grader.renderStill(thumb, clipID: clipID, inputs: LookInputs(look: l, luts: luts),
+                                     renderSize: CGSize(width: 160, height: 90))
+        if lutThumbs.count > 400 { lutThumbs = [:] }
+        if let img { lutThumbs[key] = img }
+        return img
+    }
+
+    // MARK: Project
+
+    public func rename(_ name: String) {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !n.isEmpty else { return }
+        projectName = n
+        scheduleSave()
+    }
+
+    public func projectFile() -> ProjectFile {
+        var f = ProjectFile(id: projectID, name: projectName, created: projectCreated)
+        f.modified = Date()
+        f.clips = clips.map { ProjectFile.Clip(id: $0.id, path: $0.url.path, analysis: $0.analysis, logHint: $0.logHint) }
+        f.musicPath = musicURL?.path
+        f.montage = montage
+        f.look = look
+        return f
+    }
+
+    /// Opens a saved project where it was left: clips (already read), track, edit and look.
+    public func load(_ f: ProjectFile) {
+        projectID = f.id
+        projectName = f.name
+        projectCreated = f.created
+        var missing: [String] = []
+        clips = f.clips.map { c in
+            let url = URL(fileURLWithPath: c.path)
+            let exists = FileManager.default.fileExists(atPath: c.path)
+            if !exists { missing.append(url.lastPathComponent) }
+            let status: ClipItem.Status = !exists ? .failed("File not found") : (c.analysis != nil ? .ready : .analyzing)
+            return ClipItem(id: c.id, url: url, analysis: exists ? c.analysis : nil, thumbnail: nil, status: status, logHint: c.logHint)
+        }
+        history = EditHistory(f.montage)
+        look = f.look
+        suggestionDismissed = f.look.logProfile != .none
+        selectedShotID = f.montage.shots.first?.id
+        for c in clips where c.status == .analyzing { analysisQueue.append(c.url) }
+        pumpAnalysis()
+        for c in clips where c.status == .ready {
+            let id = c.id, url = c.url
+            Task.detached(priority: .utility) {
+                let thumb = await Thumbnailer.image(url: url, at: 1.0)
+                await MainActor.run { self.update(id) { $0.thumbnail = thumb } }
+            }
+        }
+        if let path = f.musicPath {
+            if FileManager.default.fileExists(atPath: path) { setMusic(URL(fileURLWithPath: path)) }
+            else { missing.append(URL(fileURLWithPath: path).lastPathComponent) }
+        }
+        if !missing.isEmpty {
+            notice = "Not found on this Mac: \(missing.joined(separator: ", ")). Connect the drive and reopen the project."
+        }
+        if !f.montage.shots.isEmpty, missing.isEmpty { refreshPreview(seekTo: 0) }
+    }
+
+    public func scheduleSave() {
+        guard onSave != nil, !isDemo else { return }
+        saveTask?.cancel()
+        saveTask = Task {
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard !Task.isCancelled else { return }
+            saveNow()
+        }
+    }
+
+    public func saveNow() {
+        saveTask?.cancel()
+        let poster = montage.shots.first.flatMap { clip($0.clipID)?.thumbnail } ?? clips.first?.thumbnail
+        onSave?(projectFile(), poster)
+    }
+
+    /// Leaving the editor: save, stop playback.
+    public func close() {
+        saveNow()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        timeObserver = nil
+        previewTask?.cancel()
     }
 
     // MARK: Thumbnails
@@ -400,7 +678,65 @@ public final class EditorModel: ObservableObject {
         model.selectedShotID = m.shots.count > 2 ? m.shots[2].id : m.shots.first?.id
         model.currentTime = m.shots.count > 2 ? m.startTime(of: 2) + 0.3 : 0
         model.lastTimings = ["analysis": 6.8, "edit": 0.01, "preview": 0.05]
+        model.projectName = "Ferrari · Orlando"
+        model.history.apply { m in
+            for k in m.shots.indices where k % 3 == 0 { m.shots[k].flash = true }
+            for k in m.shots.indices where k % 2 == 1 { m.shots[k].zoom = true }
+        }
+        var look = ProjectLook()
+        var c = ClipLook()
+        c.exposure = 0.3
+        c.contrast = 0.15
+        c.temperature = 0.2
+        c.saturation = 0.1
+        c.lutID = "Warm film.cube"
+        c.lutAmount = 0.8
+        if let sel = model.selectedIndex { look.clips[model.montage.shots[sel].clipID] = c }
+        look.endCard = TextCard(enabled: true, line1: "Ferrari of Central Florida", line2: "elevencreativestudio.com")
+        model.look = look
+        model.lutEntries = [LUTLibrary.Entry(id: "Warm film.cube", title: "Warm film", size: 33),
+                            LUTLibrary.Entry(id: "Teal & orange.cube", title: "Teal & orange", size: 33),
+                            LUTLibrary.Entry(id: "Mono.cube", title: "Mono", size: 33)]
         return model
+    }
+
+    /// Screenshot stand-in for the player: the current shot's frame through the real renderer.
+    func demoPreviewFrame() -> CGImage? {
+        guard let i = montage.shotIndex(at: currentTime), let img = clip(montage.shots[i].clipID)?.thumbnail else { return nil }
+        let size = CGSize(width: 360, height: 640)
+        var planned: [PlannedShot] = []
+        var t = 0.0
+        for s in montage.shots {
+            planned.append(PlannedShot(start: t, duration: s.duration, clipID: s.clipID, cropX: s.cropX, zoom: s.zoom,
+                                       flash: s.flash, naturalSize: CGSize(width: img.width, height: img.height),
+                                       transform: .identity))
+            t += s.duration
+        }
+        let plan = RenderPlan(shots: planned, renderSize: size)
+        let state = RenderState(plan: plan, inputs: LookInputs(look: look, luts: demoLUTs(), compare: compare))
+        return Grader.renderStill(img, clipID: montage.shots[i].clipID, inputs: state.inputs, renderSize: size,
+                                  time: currentTime, plan: plan)
+    }
+
+    /// Stand-in LUTs for screenshots (no files): simple generated looks.
+    func demoLUTs() -> [String: CubeLUT] {
+        func make(_ f: ([Double]) -> [Double]) -> CubeLUT {
+            let n = 17
+            var v: [Float] = []
+            for b in 0..<n { for g in 0..<n { for r in 0..<n {
+                let o = f([Double(r) / 16, Double(g) / 16, Double(b) / 16])
+                v.append(contentsOf: [Float(o[0]), Float(o[1]), Float(o[2]), 1])
+            } } }
+            return CubeLUT(title: "demo", size: n, rgba: v)
+        }
+        return [
+            "Warm film.cube": make { c in [min(1, c[0] * 1.08 + 0.03), c[1] * 1.0 + 0.01, c[2] * 0.85] },
+            "Teal & orange.cube": make { c in
+                let l = 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
+                return [min(1, c[0] + 0.12 * l), c[1], min(1, c[2] + 0.12 * (1 - l))]
+            },
+            "Mono.cube": make { c in let l = 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]; return [l, l, l] },
+        ]
     }
 
     /// Stand-in frame for the demo: a gradient "scene" with a light and a subject silhouette.

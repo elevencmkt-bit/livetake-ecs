@@ -14,6 +14,8 @@ public enum CompositionBuilder {
         public let composition: AVMutableComposition
         public let videoComposition: AVMutableVideoComposition
         public let audioMix: AVMutableAudioMix?
+        /// Look of every frame: update it to change the colour, effects or text without rebuilding.
+        public let state: RenderState
 
         public func playerItem() -> AVPlayerItem {
             let item = AVPlayerItem(asset: composition)
@@ -33,14 +35,15 @@ public enum CompositionBuilder {
     }
 
     public static func build(montage: Montage, clips: [String: URL], music: URL?,
-                             renderSize: CGSize, frameRate: Int32 = 30) async throws -> Result {
+                             renderSize: CGSize, inputs: LookInputs = LookInputs(),
+                             frameRate: Int32 = 30) async throws -> Result {
         let composition = AVMutableComposition()
         guard let videoTrack = composition.addMutableTrack(withMediaType: .video,
                                                            preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw LiveTakeError.exportFailed("could not create the video track")
         }
         var sources: [String: Source] = [:]
-        let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: videoTrack)
+        var planned: [PlannedShot] = []
         var cursor = CMTime.zero
         let ts: CMTimeScale = 600
 
@@ -56,20 +59,26 @@ public enum CompositionBuilder {
             let range = CMTimeRange(start: CMTime(seconds: shot.sourceStart, preferredTimescale: ts),
                                     duration: CMTime(seconds: shot.duration, preferredTimescale: ts))
             try videoTrack.insertTimeRange(range, of: src.track, at: cursor)
-            layer.setTransform(fillTransform(source: src.size, preferred: src.transform, render: renderSize, cropX: shot.cropX),
-                               at: cursor)
+            planned.append(PlannedShot(start: cursor.seconds, duration: range.duration.seconds, clipID: shot.clipID,
+                                       cropX: shot.cropX, zoom: shot.zoom, flash: shot.flash,
+                                       naturalSize: src.size, transform: src.transform))
             cursor = cursor + range.duration
         }
 
-        let instruction = AVMutableVideoCompositionInstruction()
-        instruction.timeRange = CMTimeRange(start: .zero, duration: cursor)
-        instruction.layerInstructions = [layer]
-        instruction.backgroundColor = CGColor(gray: 0, alpha: 1)
-
-        let videoComposition = AVMutableVideoComposition()
+        // Every frame goes through the Grader: framing, colour, effects and text, on the GPU.
+        // Changing the look later only updates `state`, so the preview stays instant.
+        let state = RenderState(plan: RenderPlan(shots: planned, renderSize: renderSize), inputs: inputs)
+        let videoComposition = AVMutableVideoComposition(asset: composition) { request in
+            let current = state
+            let image = Grader.render(source: request.sourceImage, time: request.compositionTime.seconds,
+                                      plan: current.plan, inputs: current.inputs)
+            request.finish(with: image, context: Grader.context)
+        }
         videoComposition.renderSize = renderSize
         videoComposition.frameDuration = CMTime(value: 1, timescale: frameRate)
-        videoComposition.instructions = [instruction]
+        videoComposition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+        videoComposition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+        videoComposition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
 
         var audioMix: AVMutableAudioMix?
         if let music, cursor > .zero {
@@ -84,7 +93,13 @@ public enum CompositionBuilder {
                 if length > .zero {
                     try audioTrack.insertTimeRange(CMTimeRange(start: start, duration: length), of: src, at: .zero)
                     let params = AVMutableAudioMixInputParameters(track: audioTrack)
-                    let fade = CMTimeMinimum(CMTime(seconds: 0.6, preferredTimescale: ts), length)
+                    let look = inputs.look
+                    let fadeOutLength = look.fadeOut ? Effects.fadeOutLength : 0.6
+                    let fade = CMTimeMinimum(CMTime(seconds: fadeOutLength, preferredTimescale: ts), length)
+                    if look.fadeIn {
+                        let fin = CMTimeMinimum(CMTime(seconds: Effects.fadeInLength, preferredTimescale: ts), length)
+                        params.setVolumeRamp(fromStartVolume: 0, toEndVolume: 1, timeRange: CMTimeRange(start: .zero, duration: fin))
+                    }
                     params.setVolumeRamp(fromStartVolume: 1, toEndVolume: 0,
                                          timeRange: CMTimeRange(start: CMTimeSubtract(length, fade), duration: fade))
                     let mix = AVMutableAudioMix()
@@ -93,7 +108,7 @@ public enum CompositionBuilder {
                 }
             }
         }
-        return Result(composition: composition, videoComposition: videoComposition, audioMix: audioMix)
+        return Result(composition: composition, videoComposition: videoComposition, audioMix: audioMix, state: state)
     }
 
     /// Scales the (usually 16:9) source to fill the 9:16 frame and slides it horizontally:
@@ -114,12 +129,16 @@ public enum CompositionBuilder {
 }
 
 public enum Exporter {
-    /// Final file: 1080×1920, H.264 High (16 Mb/s), AAC 192 kb/s stereo, .mp4.
+    /// Final file, .mp4 with AAC 192 kb/s stereo:
+    /// - 1080×1920 H.264 High, 16 Mb/s (default, for social media)
+    /// - 2160×3840 HEVC, 28 Mb/s (4K, about 105 MB for 30 s)
     /// Reader → writer, so the codec and quality are explicit (no preset guessing).
     public static func export(montage: Montage, clips: [String: URL], music: URL?, to output: URL,
+                              inputs: LookInputs = LookInputs(), quality: ExportQuality = .hd1080,
                               progress: (@Sendable (Double) -> Void)? = nil) async throws {
-        let size = CompositionBuilder.exportSize
-        let built = try await CompositionBuilder.build(montage: montage, clips: clips, music: music, renderSize: size)
+        let size = CGSize(width: quality.width, height: quality.height)
+        let built = try await CompositionBuilder.build(montage: montage, clips: clips, music: music, renderSize: size,
+                                                       inputs: inputs)
         let composition = built.composition
         let total = max(0.001, composition.duration.seconds)
         try? FileManager.default.removeItem(at: output)
@@ -152,15 +171,22 @@ public enum Exporter {
 
         let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
         writer.shouldOptimizeForNetworkUse = true
+        var compression: [String: Any] = [
+            AVVideoAverageBitRateKey: quality.videoBitrate,
+            AVVideoMaxKeyFrameIntervalKey: 60,
+            AVVideoExpectedSourceFrameRateKey: 30,
+        ]
+        if !quality.isHEVC { compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel }
         let videoIn = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoCodecKey: quality.isHEVC ? AVVideoCodecType.hevc : AVVideoCodecType.h264,
             AVVideoWidthKey: Int(size.width),
             AVVideoHeightKey: Int(size.height),
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: 16_000_000,
-                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
-                AVVideoMaxKeyFrameIntervalKey: 60,
-            ] as [String: Any],
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+            ],
+            AVVideoCompressionPropertiesKey: compression,
         ])
         videoIn.expectsMediaDataInRealTime = false
         writer.add(videoIn)
