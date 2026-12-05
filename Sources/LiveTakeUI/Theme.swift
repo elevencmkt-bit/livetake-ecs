@@ -158,10 +158,12 @@ struct MaybeScroll<Content: View>: View {
         if snapshot {
             if axis == .horizontal {
                 HStack(alignment: .top, spacing: 0) { content(); Spacer(minLength: 0) }
-                    .frame(maxWidth: .infinity, alignment: .leading).clipped()
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).clipped()
             } else {
                 VStack(spacing: 0) { content(); Spacer(minLength: 0) }
-                    .frame(maxHeight: .infinity, alignment: .top).clipped()
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 0, maxHeight: .infinity, alignment: .top).clipped()
             }
         } else {
             ScrollView(axis, showsIndicators: showsIndicators) { content() }

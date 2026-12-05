@@ -11,15 +11,35 @@ public struct Shot: Codable, Equatable, Identifiable, Sendable {
     public var cropX: Double
     /// How many beats the shot lasts (informative, kept by the planner).
     public var beatCount: Int
+    /// Bright transition (flash) on the cut into this shot.
+    public var flash: Bool
+    /// Dynamic Zoom: starts slightly closer and opens to the whole frame.
+    public var zoom: Bool
 
     public init(id: UUID = UUID(), clipID: String, sourceStart: Double, duration: Double,
-                cropX: Double = 0.5, beatCount: Int = 0) {
+                cropX: Double = 0.5, beatCount: Int = 0, flash: Bool = false, zoom: Bool = false) {
         self.id = id
         self.clipID = clipID
         self.sourceStart = sourceStart
         self.duration = duration
         self.cropX = cropX
         self.beatCount = beatCount
+        self.flash = flash
+        self.zoom = zoom
+    }
+
+    enum CodingKeys: String, CodingKey { case id, clipID, sourceStart, duration, cropX, beatCount, flash, zoom }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        clipID = try c.decode(String.self, forKey: .clipID)
+        sourceStart = try c.decode(Double.self, forKey: .sourceStart)
+        duration = try c.decode(Double.self, forKey: .duration)
+        cropX = try c.decodeIfPresent(Double.self, forKey: .cropX) ?? 0.5
+        beatCount = try c.decodeIfPresent(Int.self, forKey: .beatCount) ?? 0
+        flash = try c.decodeIfPresent(Bool.self, forKey: .flash) ?? false
+        zoom = try c.decodeIfPresent(Bool.self, forKey: .zoom) ?? false
     }
 
     public var sourceEnd: Double { sourceStart + duration }

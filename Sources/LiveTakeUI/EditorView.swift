@@ -7,13 +7,18 @@ import UniformTypeIdentifiers
 /// right, and the timeline (video, beats, music) at the bottom. CapCut is the reference.
 public struct EditorView: View {
     @ObservedObject var model: EditorModel
+    var onBack: (() -> Void)?
     @State private var dropping = false
+    @State private var renaming = false
 
-    public init(model: EditorModel) { self.model = model }
+    public init(model: EditorModel, onBack: (() -> Void)? = nil) {
+        self.model = model
+        self.onBack = onBack
+    }
 
     public var body: some View {
         VStack(spacing: 0) {
-            TopBar(model: model)
+            TopBar(model: model, onBack: onBack, renaming: $renaming)
             Divider().overlay(Theme.line)
             HStack(spacing: 0) {
                 MediaPanel(model: model).frame(width: 268)
@@ -30,11 +35,18 @@ public struct EditorView: View {
         .overlay(alignment: .top) { NoticeBanner(model: model) }
         .overlay { ExportSheet(model: model) }
         .overlay {
+            if renaming {
+                NameDialog(title: "Rename project", initial: model.projectName, confirm: "Rename",
+                           onCancel: { renaming = false },
+                           onConfirm: { model.rename($0); renaming = false })
+            }
+        }
+        .overlay {
             if dropping {
                 RoundedRectangle(cornerRadius: 14)
                     .stroke(Theme.yellow, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
                     .background(Theme.yellow.opacity(0.06))
-                    .overlay(Text("Drop clips or a music track").font(.title2.weight(.semibold)).foregroundStyle(Theme.yellow))
+                    .overlay(Text("Drop clips, a music track or a LUT (.cube)").font(.title2.weight(.semibold)).foregroundStyle(Theme.yellow))
                     .padding(10)
                     .allowsHitTesting(false)
             }
@@ -73,14 +85,30 @@ func openPanel(types: [UTType], multiple: Bool) -> [URL] {
 
 struct TopBar: View {
     @ObservedObject var model: EditorModel
+    var onBack: (() -> Void)?
+    @Binding var renaming: Bool
 
     var body: some View {
         HStack(spacing: 10) {
+            if let onBack {
+                Button { onBack() } label: { Label("Projects", systemImage: "chevron.left") }
+                    .buttonStyle(PillButtonStyle(kind: .ghost))
+                    .help("Back to the projects (everything is saved)")
+            }
             HStack(spacing: 8) {
                 RoundedRectangle(cornerRadius: 4).fill(Theme.yellow).frame(width: 14, height: 14)
                 Text("LiveTake").font(.system(size: 15, weight: .bold))
                 Text("ECS").font(.system(size: 11, weight: .bold)).foregroundStyle(Theme.muted)
             }
+            Button { renaming = true } label: {
+                HStack(spacing: 5) {
+                    Text(model.projectName).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    Image(systemName: "pencil").font(.system(size: 10)).foregroundStyle(Theme.muted)
+                }
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 6)
+            .help("Rename the project")
             Spacer()
             if !model.montage.shots.isEmpty {
                 Text("\(model.montage.shots.count) shots · \(formatTime(model.montage.totalDuration)) · 9:16")
@@ -100,7 +128,7 @@ struct TopBar: View {
                 Button { model.autoEdit(newVariation: true) } label: { Label("New edit", systemImage: "wand.and.stars") }
                     .buttonStyle(PillButtonStyle()).disabled(!model.canAutoEdit)
                     .help("The AI builds a new version from the same clips and track")
-                Button { model.export() } label: { Label("Export 9:16", systemImage: "square.and.arrow.up") }
+                Button { model.showExportOptions() } label: { Label("Export 9:16", systemImage: "square.and.arrow.up") }
                     .buttonStyle(PillButtonStyle(kind: .primary))
                     .keyboardShortcut("e", modifiers: .command)
             }
@@ -272,6 +300,16 @@ struct PreviewPanel: View {
                     } else {
                         PlayerLayerView(player: model.player)
                     }
+                    if model.compare, !model.montage.shots.isEmpty {
+                        HStack {
+                            CompareTag(text: "BEFORE")
+                            Spacer()
+                            CompareTag(text: "AFTER")
+                        }
+                        .padding(10)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .allowsHitTesting(false)
+                    }
                 }
                 .frame(width: w, height: h)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -290,6 +328,13 @@ struct PreviewPanel: View {
                 .disabled(model.montage.shots.isEmpty)
                 Text(formatTime(model.montage.totalDuration)).font(.system(size: 12, weight: .semibold, design: .monospaced))
                     .foregroundStyle(Theme.muted)
+                Button { model.compare.toggle() } label: {
+                    Label("Before / after", systemImage: "rectangle.split.2x1")
+                }
+                .buttonStyle(PillButtonStyle(kind: model.compare ? .primary : .secondary))
+                .keyboardShortcut("b", modifiers: .command)
+                .disabled(model.montage.shots.isEmpty)
+                .help("Split view: the original on the left, with conversion, colour and LUT on the right (⌘B)")
             }
         }
         .padding(16)
@@ -327,17 +372,20 @@ struct DemoFrame: View {
     @ObservedObject var model: EditorModel
     var body: some View {
         GeometryReader { g in
-            if let i = model.montage.shotIndex(at: model.currentTime),
-               let img = model.clip(model.montage.shots[i].clipID)?.thumbnail {
-                let shot = model.montage.shots[i]
-                let scale = g.size.height / CGFloat(img.height)
-                let w = CGFloat(img.width) * scale
-                Image(decorative: img, scale: 1).resizable()
-                    .frame(width: w, height: g.size.height)
-                    .offset(x: -(w - g.size.width) * CGFloat(shot.cropX))
+            if let img = model.demoPreviewFrame() {
+                Image(decorative: img, scale: 1).resizable().frame(width: g.size.width, height: g.size.height)
             }
         }
         .clipped()
+    }
+}
+
+struct CompareTag: View {
+    let text: String
+    var body: some View {
+        Text(text).font(.system(size: 10, weight: .bold)).tracking(1)
+            .padding(.horizontal, 6).padding(.vertical, 3)
+            .background(Color.black.opacity(0.6)).cornerRadius(4)
     }
 }
 
@@ -347,12 +395,30 @@ struct InspectorPanel: View {
     @ObservedObject var model: EditorModel
 
     var body: some View {
-        MaybeScroll(axis: .vertical, showsIndicators: false) { content.padding(14) }
-            .frame(maxHeight: .infinity, alignment: .top)
-            .background(Theme.panel)
+        VStack(spacing: 0) {
+            Segmented(options: EditorModel.InspectorTab.allCases.map { ($0, $0.rawValue) },
+                      selected: model.inspectorTab) { model.inspectorTab = $0 }
+                .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 4)
+            MaybeScroll(axis: .vertical, showsIndicators: false) {
+                Group {
+                    switch model.inspectorTab {
+                    case .edit: EditTab(model: model)
+                    case .color: ColorTab(model: model)
+                    case .video: VideoTab(model: model)
+                    }
+                }
+                .padding(14)
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Theme.panel)
     }
+}
 
-    @ViewBuilder var content: some View {
+struct EditTab: View {
+    @ObservedObject var model: EditorModel
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let i = model.selectedIndex {
                 let shot = model.montage.shots[i]
@@ -407,6 +473,11 @@ struct InspectorPanel: View {
                     range: 0...1,
                     onEditingEnded: { model.endLive() })
 
+                SectionTitle(text: "Effects")
+                ToggleRow(title: "Flash on this cut", subtitle: "Bright transition into this shot, on the beat",
+                          isOn: shot.flash) { model.setFlash(shot.id, $0) }
+                ToggleRow(title: "Dynamic zoom", subtitle: "Starts slightly closer and opens to the whole frame",
+                          isOn: shot.zoom) { model.setZoom(shot.id, $0) }
                 HStack(spacing: 6) {
                     Button { model.duplicateShot(shot.id) } label: { Label("Duplicate", systemImage: "plus.square.on.square").frame(maxWidth: .infinity) }
                         .buttonStyle(PillButtonStyle())
@@ -437,7 +508,8 @@ struct TimingsView: View {
                 if let a = t["analysis"] { row("Reading clips", a) }
                 if let e = t["edit"] { row("AI edit", e) }
                 if let p = t["preview"] { row("Preview update", p) }
-                if let x = t["export"] { row("Last export", x) }
+                if let x = t["export"] { row("Export 1080", x) }
+                if let x = t["export4K"] { row("Export 4K", x) }
             }
         }
     }
@@ -482,8 +554,10 @@ struct ExportSheet: View {
                 Color.black.opacity(0.55).ignoresSafeArea()
                 VStack(alignment: .leading, spacing: 14) {
                     switch model.exportState {
+                    case .options:
+                        ExportOptions(model: model)
                     case .exporting(let p):
-                        Text("Exporting 1080×1920").font(.system(size: 15, weight: .bold))
+                        Text("Exporting \(model.look.exportQuality.label)").font(.system(size: 15, weight: .bold))
                         ZStack(alignment: .leading) {
                             Capsule().fill(Theme.line).frame(height: 6)
                             GeometryReader { g in Capsule().fill(Theme.yellow).frame(width: g.size.width * CGFloat(p), height: 6) }
@@ -510,7 +584,7 @@ struct ExportSheet: View {
                     }
                 }
                 .padding(22)
-                .frame(width: 380)
+                .frame(width: model.exportState == .options ? 430 : 380)
                 .background(RoundedRectangle(cornerRadius: 14).fill(Theme.panel))
                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.line))
             }
