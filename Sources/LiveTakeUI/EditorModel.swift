@@ -44,8 +44,22 @@ public final class EditorModel: ObservableObject {
     @Published public private(set) var lastTimings: [String: Double] = [:]
     /// Conversion, colour per clip, effects, text and output. Changes show on the next frame.
     @Published public var look = ProjectLook() { didSet { if look != oldValue { lookChanged() } } }
-    /// Split screen: original on the left, treated on the right.
-    @Published public var compare = false { didSet { if compare != oldValue { pushLook() } } }
+    /// Colour comparison: BEFORE and AFTER side by side, large, same frame as the playhead.
+    @Published public var compare = false {
+        didSet {
+            guard compare != oldValue else { return }
+            if compare {
+                // Straight to the colour controls, for the shot under the playhead.
+                inspectorTab = .color
+                if selectedShotID == nil, let i = montage.shotIndex(at: currentTime) { selectedShotID = montage.shots[i].id }
+            } else {
+                compareLarge = false
+            }
+            refreshPreview()
+        }
+    }
+    /// Comparison over the whole window (the timeline hides; a scrub bar stays).
+    @Published public var compareLarge = false
     @Published public var inspectorTab: InspectorTab = .edit
     @Published public private(set) var lutEntries: [LUTLibrary.Entry] = []
     /// The clips look like S-Log (camera metadata) and the project has no conversion yet.
@@ -319,6 +333,15 @@ public final class EditorModel: ObservableObject {
         isPlaying = true
     }
 
+    /// Scrub bar of the large comparison: moves the playhead and selects the shot under it,
+    /// so the colour controls act on what is on screen.
+    public func scrubCompare(to t: Double) {
+        seek(to: t)
+        if let i = montage.shotIndex(at: currentTime), selectedShotID != montage.shots[i].id {
+            selectedShotID = montage.shots[i].id
+        }
+    }
+
     public func seek(to t: Double) {
         let time = max(0, min(t, montage.totalDuration))
         currentTime = time
@@ -334,14 +357,16 @@ public final class EditorModel: ObservableObject {
         let music = musicURL
         let wasPlaying = player.rate != 0
         let time = seekTo ?? currentTime
+        let side = compare
         previewTask = Task {
             try? await Task.sleep(nanoseconds: 60_000_000)
             guard !Task.isCancelled else { return }
             let start = Date()
             do {
                 let built = try await CompositionBuilder.build(montage: m, clips: urls, music: music,
-                                                               renderSize: CompositionBuilder.previewSize,
-                                                               inputs: lookInputs())
+                                                               renderSize: side ? CompositionBuilder.comparePreviewSize
+                                                                                : CompositionBuilder.previewSize,
+                                                               inputs: lookInputs(), sideBySide: side)
                 guard !Task.isCancelled else { return }
                 // Look may have changed while building.
                 built.state.update(lookInputs())
@@ -407,7 +432,7 @@ public final class EditorModel: ObservableObject {
     // MARK: Look (conversion, colour, effects, text, output)
 
     public func lookInputs(forExport: Bool = false) -> LookInputs {
-        LookInputs(look: look, luts: lutLibrary.luts(for: look), compare: forExport ? false : compare)
+        LookInputs(look: look, luts: lutLibrary.luts(for: look))
     }
 
     private func lookChanged() {
@@ -703,7 +728,7 @@ public final class EditorModel: ObservableObject {
     /// Screenshot stand-in for the player: the current shot's frame through the real renderer.
     func demoPreviewFrame() -> CGImage? {
         guard let i = montage.shotIndex(at: currentTime), let img = clip(montage.shots[i].clipID)?.thumbnail else { return nil }
-        let size = CGSize(width: 360, height: 640)
+        let size = compare ? CGSize(width: 540, height: 960) : CGSize(width: 360, height: 640)
         var planned: [PlannedShot] = []
         var t = 0.0
         for s in montage.shots {
@@ -712,8 +737,8 @@ public final class EditorModel: ObservableObject {
                                        transform: .identity))
             t += s.duration
         }
-        let plan = RenderPlan(shots: planned, renderSize: size)
-        let state = RenderState(plan: plan, inputs: LookInputs(look: look, luts: demoLUTs(), compare: compare))
+        let plan = RenderPlan(shots: planned, renderSize: size, sideBySide: compare)
+        let state = RenderState(plan: plan, inputs: LookInputs(look: look, luts: demoLUTs()))
         return Grader.renderStill(img, clipID: montage.shots[i].clipID, inputs: state.inputs, renderSize: size,
                                   time: currentTime, plan: plan)
     }

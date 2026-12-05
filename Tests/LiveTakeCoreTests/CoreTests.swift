@@ -239,4 +239,25 @@ final class TimelineEditTests: XCTestCase {
         TimelineEdit.trimStart(&m, at: 0, sourceStart: m.shots[0].sourceStart + 0.3)
         XCTAssertEqual(m.shots[0].sourceEnd, out, accuracy: 1e-9)
     }
+
+    /// A click on the timeline selects exactly the shot drawn under the cursor, at any zoom,
+    /// with short and long shots, at the start and at the end; nothing outside the edit.
+    func testClickSelectsTheShotUnderTheCursor() {
+        let durations: [Double] = [0.25, 3.5, 0.4, 0.3, 2.0, 0.26]
+        let m = Montage(shots: durations.map { Shot(clipID: "c", sourceStart: 0, duration: $0) })
+        for zoom in [18.0, 46.0, 140.0] {
+            var start = 0.0
+            for (i, d) in durations.enumerated() {
+                // Left edge, middle and right edge (in points) of each block as drawn.
+                let left: Double = start * zoom + 0.5
+                let right: Double = (start + d) * zoom - 2.5
+                for x in [left, (left + right) / 2, right] {
+                    XCTAssertEqual(m.shotIndex(clickedAt: x / zoom), i, "zoom \(zoom), shot \(i), x \(x)")
+                }
+                start += d
+            }
+            XCTAssertNil(m.shotIndex(clickedAt: -1 / zoom))
+            XCTAssertNil(m.shotIndex(clickedAt: m.totalDuration + 4 / zoom))
+        }
+    }
 }

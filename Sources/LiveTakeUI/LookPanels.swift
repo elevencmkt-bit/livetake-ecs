@@ -76,7 +76,7 @@ struct ColorTab: View {
                         .disabled(model.clips.count < 2)
                 }
                 Button { model.compare.toggle() } label: {
-                    Label(model.compare ? "Hide before / after" : "Show before / after", systemImage: "rectangle.split.2x1")
+                    Label(model.compare ? "Hide before / after" : "Before / after, side by side", systemImage: "rectangle.split.2x1")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(PillButtonStyle(kind: model.compare ? .primary : .secondary))

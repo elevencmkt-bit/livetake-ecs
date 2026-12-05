@@ -18,6 +18,18 @@ jobs:
       - uses: actions/checkout@v4
       - name: Toolchain
         run: swift --version && sw_vers
+      - name: Type-check time (what stopped the build on Levi's Mac)
+        # Swift on macOS 26 gives up on expressions that this runner still compiles
+        # ("unable to type-check this expression in reasonable time"). Any expression or
+        # function that is slow to type-check here fails the build, so it gets simplified.
+        shell: bash -o pipefail {0}
+        run: |
+          swift build --build-tests \
+            -Xswiftc -Xfrontend -Xswiftc -warn-long-expression-type-checking=120 \
+            -Xswiftc -Xfrontend -Xswiftc -warn-long-function-bodies=300 2>&1 | tee "$RUNNER_TEMP/typecheck.log" | grep -E 'error|to type-check' || true
+          if grep -E 'to type-check \(limit' "$RUNNER_TEMP/typecheck.log"; then
+            echo "::error::Slow type-checking above (it can fail on the Mac's Command Line Tools)"; exit 1
+          fi
       - name: Tests
         run: swift test 2>&1 | grep -vE '^\[[0-9]+/[0-9]+\]|warning:' | tail -150
         shell: bash -o pipefail {0}
@@ -56,3 +68,18 @@ jobs:
             dist/LiveTake-sample*.mp4
             dist/timings.txt
           retention-days: 14
+
+  # Same compiler generation as Levi's Mac (macOS 26, Swift 6.2+): the app must build there.
+  mac26:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: swift --version && sw_vers
+      - name: Build (release, like "Montar LiveTake.command")
+        shell: bash -o pipefail {0}
+        run: swift build -c release 2>&1 | grep -vE '^\[[0-9]+/[0-9]+\]|warning:' | tail -80
+      - name: Tests
+        shell: bash -o pipefail {0}
+        run: swift test 2>&1 | grep -vE '^\[[0-9]+/[0-9]+\]|warning:' | tail -80

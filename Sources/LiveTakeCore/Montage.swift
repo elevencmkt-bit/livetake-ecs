@@ -64,6 +64,19 @@ public struct Montage: Codable, Equatable, Sendable {
         shots.prefix(index).reduce(0) { $0 + $1.duration }
     }
 
+    /// The shot drawn at `time` on the timeline (a click), or nil before 0 and after the end.
+    /// Unlike `shotIndex(at:)` it never falls back to the last shot.
+    public func shotIndex(clickedAt time: Double) -> Int? {
+        guard time >= 0 else { return nil }
+        var start = 0.0
+        for (i, s) in shots.enumerated() {
+            let end: Double = start + s.duration
+            if time < end { return i }
+            start = end
+        }
+        return nil
+    }
+
     public func shotIndex(at time: Double) -> Int? {
         var t = 0.0
         for (i, s) in shots.enumerated() {
