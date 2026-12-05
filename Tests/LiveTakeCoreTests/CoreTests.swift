@@ -73,7 +73,11 @@ final class BeatAnalyzerTests: XCTestCase {
         let sr = BeatAnalyzer.preferredSampleRate
         let a = BeatAnalyzer.analyze(samples: clickTrack(bpm: 120, seconds: 30), sampleRate: sr)
         // The accented click is every 4th starting at 0.25 s: 0.25, 2.25, 4.25…
-        let downbeats = a.beats.indices.filter { a.isDownbeat($0) }.map { a.beats[$0] }.filter { $0 > 4 && $0 < 26 }
+        var downbeats: [Double] = []
+        for i in a.beats.indices where a.isDownbeat(i) {
+            let t: Double = a.beats[i]
+            if t > 4 && t < 26 { downbeats.append(t) }
+        }
         XCTAssertFalse(downbeats.isEmpty)
         for d in downbeats {
             let phase = (d - 0.25).truncatingRemainder(dividingBy: 2.0)
@@ -86,7 +90,12 @@ final class PlannerTests: XCTestCase {
     let music = BeatAnalyzer.analyze(samples: clickTrack(bpm: 120, seconds: 60), sampleRate: BeatAnalyzer.preferredSampleRate)
 
     func clips() -> [ClipAnalysis] {
-        (0..<5).map { fakeClip("C\($0)", duration: 6 + Double($0), motion: 0.2 + 0.12 * Double($0), recorded: Double(100 * $0)) }
+        var out: [ClipAnalysis] = []
+        for i in 0..<5 {
+            let k = Double(i)
+            out.append(fakeClip("C\(i)", duration: 6 + k, motion: 0.2 + 0.12 * k, recorded: 100 * k))
+        }
+        return out
     }
 
     func testMontageFitsThirtySecondsAndCutsOnBeats() {
