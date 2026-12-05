@@ -217,15 +217,7 @@ struct ShotBlock: View {
         let count = max(1, Int((width / frameW).rounded(.up)))
         ZStack(alignment: .topLeading) {
             HStack(spacing: 0) {
-                ForEach(0..<count, id: \.self) { k in
-                    let t = shot.sourceStart + shot.duration * (Double(k) + 0.5) / Double(count)
-                    if let img = model.thumb(for: shot.clipID, at: t) {
-                        Image(decorative: img, scale: 1).resizable().aspectRatio(contentMode: .fill)
-                            .frame(width: width / CGFloat(count), height: 84).clipped()
-                    } else {
-                        Theme.panel2.frame(width: width / CGFloat(count), height: 84)
-                    }
-                }
+                ForEach(0..<count, id: \.self) { k in filmFrame(k, of: count) }
             }
             LinearGradient(colors: [.black.opacity(0.65), .clear], startPoint: .top, endPoint: .center)
             if width > 44 {
@@ -248,6 +240,19 @@ struct ShotBlock: View {
             .stroke(selected ? Theme.yellow : Color.white.opacity(0.08), lineWidth: selected ? 2 : 1))
         .shadow(color: .black.opacity(dragging ? 0.6 : 0), radius: 8, y: 4)
         .scaleEffect(dragging ? 1.03 : 1)
+    }
+
+    /// One thumbnail of the filmstrip (own function: keeps `body` quick to type-check).
+    @ViewBuilder
+    func filmFrame(_ k: Int, of count: Int) -> some View {
+        let w: CGFloat = width / CGFloat(count)
+        let t: Double = shot.sourceStart + shot.duration * (Double(k) + 0.5) / Double(count)
+        if let img = model.thumb(for: shot.clipID, at: t) {
+            Image(decorative: img, scale: 1).resizable().aspectRatio(contentMode: .fill)
+                .frame(width: w, height: 84).clipped()
+        } else {
+            Theme.panel2.frame(width: w, height: 84)
+        }
     }
 }
 

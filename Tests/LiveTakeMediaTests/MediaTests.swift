@@ -29,10 +29,12 @@ final class MediaTests: XCTestCase {
         let a = try await ClipAnalyzer.analyze(url: url, id: "C0001")
         XCTAssertEqual(a.duration, 5, accuracy: 0.1)
         XCTAssertGreaterThan(a.samples.count, 15)
-        let middle = a.samples.filter { $0.time > 1 && $0.time < 4 }
-        XCTAssertGreaterThan(middle.map(\.motion).reduce(0, +) / Double(middle.count), 0.01)
-        let edges = a.samples.filter { $0.time <= 0.25 || $0.time >= 4.75 }.map(\.shake).max() ?? 0
-        let calm = middle.map(\.shake).max() ?? 1
+        let middle: [FrameSample] = a.samples.filter { (s: FrameSample) -> Bool in s.time > 1 && s.time < 4 }
+        let motion: Double = middle.map(\.motion).reduce(0, +)
+        XCTAssertGreaterThan(motion / Double(middle.count), 0.01)
+        let edgeSamples: [FrameSample] = a.samples.filter { (s: FrameSample) -> Bool in s.time <= 0.25 || s.time >= 4.75 }
+        let edges: Double = edgeSamples.map(\.shake).max() ?? 0
+        let calm: Double = middle.map(\.shake).max() ?? 1
         XCTAssertGreaterThan(edges, calm, "shake at edges \(edges) vs middle \(calm)")
     }
 
