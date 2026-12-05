@@ -289,16 +289,23 @@ public enum Grader {
     static func applyCube(_ img: CIImage, _ lut: CubeLUT, key: String) -> CIImage {
         var input = img
         if !lut.hasDefaultDomain {
-            let lo = lut.domainMin, hi = lut.domainMax
-            func k(_ i: Int) -> CGFloat { CGFloat(1 / max(1e-9, hi[i] - lo[i])) }
-            func o(_ i: Int) -> CGFloat { CGFloat(-lo[i] / max(1e-9, hi[i] - lo[i])) }
-            input = input.applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: k(0), y: 0, z: 0, w: 0),
-                "inputGVector": CIVector(x: 0, y: k(1), z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: k(2), w: 0),
+            // Domain → 0…1 per channel: v × k + o (explicit types keep the type checker fast).
+            var k: [CGFloat] = [1, 1, 1]
+            var o: [CGFloat] = [0, 0, 0]
+            for i in 0..<3 {
+                let lo: Double = lut.domainMin[i]
+                let width: Double = max(1e-9, lut.domainMax[i] - lo)
+                k[i] = CGFloat(1 / width)
+                o[i] = CGFloat(-lo / width)
+            }
+            let parameters: [String: Any] = [
+                "inputRVector": CIVector(x: k[0], y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: k[1], z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: k[2], w: 0),
                 "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
-                "inputBiasVector": CIVector(x: o(0), y: o(1), z: o(2), w: 0),
-            ])
+                "inputBiasVector": CIVector(x: o[0], y: o[1], z: o[2], w: 0),
+            ]
+            input = input.applyingFilter("CIColorMatrix", parameters: parameters)
         }
         return input.applyingFilter("CIColorCube", parameters: [
             "inputCubeDimension": lut.size,
