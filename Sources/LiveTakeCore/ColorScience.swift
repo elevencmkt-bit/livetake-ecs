@@ -22,18 +22,28 @@ public enum LogProfile: String, Codable, CaseIterable, Sendable {
     }
 
     /// Finds the capture gamma in Sony's clip metadata (the XML the camera writes next to
-    /// the clip, or the same XML inside the file): `<CaptureGammaEquation value="s-log2"/>`.
+    /// the clip, or the same XML inside the file):
+    /// `<Item name="CaptureGammaEquation" value="s-log2"/>`.
+    /// Only that field's own value decides S-Log3 ("s-log3", "s-log3-cine"). When the text
+    /// mentions S-Log without that field, it is not certain which one: S-Log2, what Levi
+    /// records on the A7 III, is the suggestion.
     public static func detect(inMetadataText text: String) -> LogProfile? {
         let t = text.lowercased()
         if let r = t.range(of: "capturegammaequation") {
-            let tail = t[r.upperBound...].prefix(80)
-            if tail.contains("s-log3") || tail.contains("slog3") { return .sLog3 }
-            if tail.contains("s-log2") || tail.contains("slog2") { return .sLog2 }
-            return nil
+            let tail = t[r.upperBound...].prefix(120)
+            guard let v = tail.range(of: "value=\"") else { return t.contains("s-log") ? .sLog2 : nil }
+            let value = tail[v.upperBound...].prefix { $0 != "\"" }
+            return profile(ofGammaValue: String(value))
         }
-        if t.contains("s-log3") { return .sLog3 }
-        if t.contains("s-log2") { return .sLog2 }
-        return nil
+        return t.contains("s-log") ? .sLog2 : nil
+    }
+
+    /// Value of CaptureGammaEquation → profile ("rec709", "hlg"… → nil).
+    public static func profile(ofGammaValue value: String) -> LogProfile? {
+        let v = value.lowercased().replacingOccurrences(of: "-", with: "").replacingOccurrences(of: "_", with: "")
+        guard v.contains("slog") else { return nil }
+        if v.hasPrefix("slog3") { return .sLog3 }
+        return .sLog2
     }
 }
 
@@ -71,8 +81,11 @@ public enum ColorScience {
             return x
         case .sLog2:
             let r = x * 155.0 / 219.0 / 0.9
-            let full = r >= 0 ? 0.432699 * log10(r + 0.037584) + 0.616596 + 0.03 : r * 5 + 0.030001222851889303
-            return full
+            if r >= 0 {
+                let logPart: Double = 0.432699 * log10(r + 0.037584)
+                return logPart + 0.616596 + 0.03
+            }
+            return r * 5 + 0.030001222851889303
         case .sLog3:
             let code: Double
             if x >= 0.01125000 {
@@ -134,10 +147,17 @@ public enum ColorScience {
     public static func rgbToXYZ(_ p: [Chromaticity], white: Chromaticity = d65) -> Matrix3 {
         func xyz(_ c: Chromaticity) -> [Double] { [c.x / c.y, 1, (1 - c.x - c.y) / c.y] }
         let cols = p.map(xyz)
-        let m: Matrix3 = (0..<3).map { r in (0..<3).map { c in cols[c][r] } }
-        let w = xyz(white)
-        let s = multiply(inverse(m), w)
-        return (0..<3).map { r in (0..<3).map { c in m[r][c] * s[c] } }
+        var m: Matrix3 = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+        for r in 0..<3 {
+            for c in 0..<3 { m[r][c] = cols[c][r] }
+        }
+        let w: [Double] = xyz(white)
+        let s: [Double] = multiply(inverse(m), w)
+        var out: Matrix3 = m
+        for r in 0..<3 {
+            for c in 0..<3 { out[r][c] = m[r][c] * s[c] }
+        }
+        return out
     }
 
     /// Linear camera gamut → linear Rec.709.
@@ -175,12 +195,35 @@ public enum ColorScience {
 
     // MARK: Small linear algebra
 
+    // Plain loops with explicit types: the nested-closure versions were too slow for the
+    // type checker of the Command Line Tools on macOS 26 ("unable to type-check").
+
     public static func multiply(_ a: Matrix3, _ v: [Double]) -> [Double] {
-        (0..<3).map { r in a[r][0] * v[0] + a[r][1] * v[1] + a[r][2] * v[2] }
+        var out: [Double] = [0, 0, 0]
+        for r in 0..<3 {
+            var sum: Double = 0
+            for k in 0..<3 {
+                let term: Double = a[r][k] * v[k]
+                sum += term
+            }
+            out[r] = sum
+        }
+        return out
     }
 
     public static func multiply(_ a: Matrix3, _ b: Matrix3) -> Matrix3 {
-        (0..<3).map { r in (0..<3).map { c in a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c] } }
+        var out: Matrix3 = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+        for r in 0..<3 {
+            for c in 0..<3 {
+                var sum: Double = 0
+                for k in 0..<3 {
+                    let term: Double = a[r][k] * b[k][c]
+                    sum += term
+                }
+                out[r][c] = sum
+            }
+        }
+        return out
     }
 
     public static func inverse(_ m: Matrix3) -> Matrix3 {

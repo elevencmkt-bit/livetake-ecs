@@ -29,10 +29,12 @@ final class MediaTests: XCTestCase {
         let a = try await ClipAnalyzer.analyze(url: url, id: "C0001")
         XCTAssertEqual(a.duration, 5, accuracy: 0.1)
         XCTAssertGreaterThan(a.samples.count, 15)
-        let middle = a.samples.filter { $0.time > 1 && $0.time < 4 }
-        XCTAssertGreaterThan(middle.map(\.motion).reduce(0, +) / Double(middle.count), 0.01)
-        let edges = a.samples.filter { $0.time <= 0.25 || $0.time >= 4.75 }.map(\.shake).max() ?? 0
-        let calm = middle.map(\.shake).max() ?? 1
+        let middle: [FrameSample] = a.samples.filter { (s: FrameSample) -> Bool in s.time > 1 && s.time < 4 }
+        let motion: Double = middle.map(\.motion).reduce(0, +)
+        XCTAssertGreaterThan(motion / Double(middle.count), 0.01)
+        let edgeSamples: [FrameSample] = a.samples.filter { (s: FrameSample) -> Bool in s.time <= 0.25 || s.time >= 4.75 }
+        let edges: Double = edgeSamples.map(\.shake).max() ?? 0
+        let calm: Double = middle.map(\.shake).max() ?? 1
         XCTAssertGreaterThan(edges, calm, "shake at edges \(edges) vs middle \(calm)")
     }
 
@@ -113,5 +115,97 @@ final class MediaTests: XCTestCase {
         XCTAssertEqual(size.height, 3840)
         let formats = try await v.load(.formatDescriptions)
         XCTAssertEqual(formats.first.map { CMFormatDescriptionGetMediaSubType($0) }, kCMVideoCodecType_HEVC)
+    }
+
+    /// 0.2.2: a colour change shows on the paused preview at once (it used to wait for the
+    /// next frame played). Paused player → frame A; exposure up → repaint → a new, brighter
+    /// frame at the same time.
+    @MainActor
+    func testPausedPreviewRepaintsWithTheNewColour() async throws {
+        let url = dir.appendingPathComponent("C0001.mov")
+        try await SyntheticMedia.writeClip(to: url, width: 1280, height: 720, seconds: 3, hue: 0.6, speed: 0.2)
+        let montage = Montage(shots: [Shot(clipID: "C0001", sourceStart: 0.5, duration: 2.0)])
+        let built = try await CompositionBuilder.build(montage: montage, clips: ["C0001": url], music: nil,
+                                                       renderSize: CompositionBuilder.previewSize)
+        let item = built.playerItem()
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+        ])
+        item.add(output)
+        let player = AVPlayer(playerItem: item)
+        defer { player.replaceCurrentItem(with: nil) }
+
+        var waited = 0
+        while item.status != .readyToPlay, waited < 100 {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            waited += 1
+        }
+        try XCTSkipIf(item.status != .readyToPlay, "the player did not open the composition on this runner")
+        let time = CMTime(seconds: 1.0, preferredTimescale: 600)
+        _ = await player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+        // The last frame of the old look (frames already in the pipeline are drained).
+        let before = try await lastFrameLuma(output, at: time)
+        try XCTSkipIf(before == nil, "this runner gives no frames to a paused player")
+        let base: Double = before ?? 0
+
+        var look = ProjectLook()
+        var c = ClipLook()
+        c.exposure = 1.5
+        look.clips["C0001"] = c
+        built.state.update(LookInputs(look: look))
+        built.repaint(item)
+        _ = await player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+        // A frame with the new look must arrive (old frames still in flight may come first).
+        var brightest: Double = -1
+        for _ in 0..<60 {
+            if output.hasNewPixelBuffer(forItemTime: time),
+               let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) {
+                brightest = max(brightest, meanLuma(buffer))
+                if brightest > base + 0.05 { break }
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertGreaterThan(brightest, base + 0.05, "no brighter frame after the colour change: the preview stayed frozen")
+    }
+
+    /// Mean brightness (0…1) of the last frame handed to `output` within ~1 s of the first, or nil.
+    private func lastFrameLuma(_ output: AVPlayerItemVideoOutput, at time: CMTime) async throws -> Double? {
+        var last: Double?
+        var quiet = 0
+        for _ in 0..<80 {
+            if output.hasNewPixelBuffer(forItemTime: time),
+               let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) {
+                last = meanLuma(buffer)
+                quiet = 0
+            } else if last != nil {
+                quiet += 1
+                if quiet >= 10 { break }
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return last
+    }
+
+    private func meanLuma(_ buffer: CVPixelBuffer) -> Double {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return 0 }
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        let row = CVPixelBufferGetBytesPerRow(buffer)
+        let bytes = base.assumingMemoryBound(to: UInt8.self)
+        var sum = 0.0
+        var count = 0.0
+        for y in stride(from: height / 4, to: height * 3 / 4, by: 8) {
+            for x in stride(from: width / 4, to: width * 3 / 4, by: 8) {
+                let p = bytes + y * row + x * 4
+                let b = Double(p[0])
+                let g = Double(p[1])
+                let r = Double(p[2])
+                sum += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
+                count += 1
+            }
+        }
+        return count > 0 ? sum / count : 0
     }
 }

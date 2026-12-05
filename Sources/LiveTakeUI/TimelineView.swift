@@ -1,4 +1,5 @@
 import LiveTakeCore
+import UniformTypeIdentifiers
 import SwiftUI
 
 /// Timeline: ruler, beat grid, the video track (drag to reorder, handles to trim, cuts snap to
@@ -11,7 +12,7 @@ struct TimelinePanel: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 SectionTitle(text: "Timeline")
-                Text("Drag a shot to reorder · drag its edges to trim (snaps to the beat)")
+                Text("Drag a shot to reorder · drag its edges to trim · drop a clip piece between shots (all snap to the beat)")
                     .font(.system(size: 11)).foregroundStyle(Theme.muted)
                 Spacer()
                 Image(systemName: "minus.magnifyingglass").foregroundStyle(Theme.muted)
@@ -64,6 +65,7 @@ struct RulerView: View {
         }
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+            model.closeSource()
             model.seek(to: Double(v.location.x) / model.zoom)
         })
         .help("Click or drag to move the playhead")
@@ -94,46 +96,111 @@ struct BeatRow: View {
     }
 }
 
+/// The video track. Clicks and drags are resolved here from the cursor position on the
+/// timeline (time = x / zoom), so a click always selects the shot drawn under the cursor at
+/// any zoom or scroll position. The blocks themselves take no clicks: their thumbnails are
+/// wider than the block before clipping and used to catch clicks meant for their neighbours.
+/// Only the trim handles of the selected shot have their own hit area, inside that shot.
 struct VideoTrack: View {
     @ObservedObject var model: EditorModel
+    @State private var pressedID: UUID?
     @State private var draggingID: UUID?
     @State private var dragDX: CGFloat = 0
+    /// Where a clip piece is being dragged over the track (nil when nothing is).
+    @State private var dropX: CGFloat?
+
+    static let height: CGFloat = 84
+    /// Movement (points) before a press becomes a drag to reorder; less is a click.
+    static let dragThreshold: CGFloat = 5
 
     var body: some View {
         let m = model.montage
         let z = model.zoom
         ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 8).fill(Theme.bg.opacity(0.6))
-                .frame(width: CGFloat(model.maxDuration * z), height: 84)
+                .frame(width: CGFloat(model.maxDuration * z), height: Self.height)
             ForEach(Array(m.shots.enumerated()), id: \.element.id) { i, shot in
                 let x = CGFloat(m.startTime(of: i) * z)
-                let w = max(6, CGFloat(shot.duration * z) - 2)
+                let w = Self.blockWidth(shot, zoom: z)
                 ShotBlock(model: model, shot: shot, index: i, width: w,
                           selected: model.selectedShotID == shot.id, dragging: draggingID == shot.id)
                     .offset(x: x + (draggingID == shot.id ? dragDX : 0))
                     .zIndex(draggingID == shot.id ? 2 : (model.selectedShotID == shot.id ? 1 : 0))
-                    .onTapGesture {
-                        model.selectedShotID = shot.id
-                        model.seek(to: m.startTime(of: i) + 0.001)
-                    }
-                    .gesture(DragGesture(minimumDistance: 5)
-                        .onChanged { v in
-                            draggingID = shot.id
-                            model.selectedShotID = shot.id
-                            dragDX = v.translation.width
-                        }
-                        .onEnded { v in
-                            let centre = Double(x + w / 2 + v.translation.width) / z
-                            var target = 0
-                            for (j, other) in m.shots.enumerated() where j != i {
-                                if m.startTime(of: j) + other.duration / 2 < centre { target += 1 }
-                            }
-                            draggingID = nil
-                            dragDX = 0
-                            model.move(shot.id, to: target)
-                        })
+                    .allowsHitTesting(false)
+            }
+            if draggingID == nil, let i = model.selectedIndex {
+                let shot = m.shots[i]
+                TrimHandles(model: model, shot: shot, width: Self.blockWidth(shot, zoom: z))
+                    .padding(.leading, CGFloat(m.startTime(of: i) * z))
+                    .zIndex(3)
+            }
+            if let dropX {
+                // Where the dragged piece will go: the gap between two shots, as drawn.
+                let at = TimelineEdit.insertionIndex(m, at: Double(dropX) / z)
+                RoundedRectangle(cornerRadius: 2).fill(Theme.yellow)
+                    .frame(width: 4, height: Self.height + 8)
+                    .offset(x: CGFloat(m.startTime(of: at) * z) - 3, y: -4)
+                    .shadow(color: Theme.yellow.opacity(0.6), radius: 6)
+                    .zIndex(4)
+                    .allowsHitTesting(false)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .onChanged { v in pressChanged(v) }
+            .onEnded { v in pressEnded(v) })
+        .onDrop(of: [.plainText], delegate: PieceDropDelegate(model: model, dropX: $dropX))
+    }
+
+    static func blockWidth(_ shot: Shot, zoom: Double) -> CGFloat {
+        max(6, CGFloat(shot.duration * zoom) - 2)
+    }
+
+    private func pressChanged(_ v: DragGesture.Value) {
+        let m = model.montage
+        if pressedID == nil {
+            if onTrimHandle(v.startLocation.x) { return }
+            guard let i = m.shotIndex(clickedAt: Double(v.startLocation.x) / model.zoom) else { return }
+            pressedID = m.shots[i].id
+        }
+        guard let id = pressedID else { return }
+        if draggingID == nil, abs(v.translation.width) < Self.dragThreshold { return }
+        draggingID = id
+        if model.selectedShotID != id { model.selectedShotID = id }
+        dragDX = v.translation.width
+    }
+
+    /// The handles have their own gesture; this keeps the track from also acting on them.
+    private func onTrimHandle(_ x: CGFloat) -> Bool {
+        guard let i = model.selectedIndex else { return false }
+        let m = model.montage
+        let start = CGFloat(m.startTime(of: i) * model.zoom)
+        let w = Self.blockWidth(m.shots[i], zoom: model.zoom)
+        let handle = TrimHandles.handleWidth(for: w)
+        return (x >= start && x <= start + handle) || (x >= start + w - handle && x <= start + w)
+    }
+
+    private func pressEnded(_ v: DragGesture.Value) {
+        defer { pressedID = nil; draggingID = nil; dragDX = 0 }
+        let m = model.montage
+        let z = model.zoom
+        guard let id = pressedID, let i = m.index(of: id) else { return }
+        if draggingID == nil {
+            // A click: select the shot and put the playhead on it (the edit comes back to the preview).
+            model.closeSource()
+            model.selectedShotID = id
+            model.seek(to: m.startTime(of: i) + 0.001)
+            return
+        }
+        let x = CGFloat(m.startTime(of: i) * z)
+        let w = Self.blockWidth(m.shots[i], zoom: z)
+        let centre = Double(x + w / 2 + v.translation.width) / z
+        var target = 0
+        for (j, other) in m.shots.enumerated() where j != i {
+            if m.startTime(of: j) + other.duration / 2 < centre { target += 1 }
+        }
+        model.move(id, to: target)
     }
 }
 
@@ -150,15 +217,7 @@ struct ShotBlock: View {
         let count = max(1, Int((width / frameW).rounded(.up)))
         ZStack(alignment: .topLeading) {
             HStack(spacing: 0) {
-                ForEach(0..<count, id: \.self) { k in
-                    let t = shot.sourceStart + shot.duration * (Double(k) + 0.5) / Double(count)
-                    if let img = model.thumb(for: shot.clipID, at: t) {
-                        Image(decorative: img, scale: 1).resizable().aspectRatio(contentMode: .fill)
-                            .frame(width: width / CGFloat(count), height: 84).clipped()
-                    } else {
-                        Theme.panel2.frame(width: width / CGFloat(count), height: 84)
-                    }
-                }
+                ForEach(0..<count, id: \.self) { k in filmFrame(k, of: count) }
             }
             LinearGradient(colors: [.black.opacity(0.65), .clear], startPoint: .top, endPoint: .center)
             if width > 44 {
@@ -174,14 +233,6 @@ struct ShotBlock: View {
                     .padding(4)
                     .frame(width: width, height: 84, alignment: .bottomTrailing)
             }
-            if selected {
-                HStack {
-                    TrimHandle(model: model, shot: shot, edge: .leading)
-                    Spacer(minLength: 0)
-                    TrimHandle(model: model, shot: shot, edge: .trailing)
-                }
-                .frame(width: width, height: 84)
-            }
         }
         .frame(width: width, height: 84)
         .clipShape(RoundedRectangle(cornerRadius: 6))
@@ -190,6 +241,40 @@ struct ShotBlock: View {
         .shadow(color: .black.opacity(dragging ? 0.6 : 0), radius: 8, y: 4)
         .scaleEffect(dragging ? 1.03 : 1)
     }
+
+    /// One thumbnail of the filmstrip (own function: keeps `body` quick to type-check).
+    @ViewBuilder
+    func filmFrame(_ k: Int, of count: Int) -> some View {
+        let w: CGFloat = width / CGFloat(count)
+        let t: Double = shot.sourceStart + shot.duration * (Double(k) + 0.5) / Double(count)
+        if let img = model.thumb(for: shot.clipID, at: t) {
+            Image(decorative: img, scale: 1).resizable().aspectRatio(contentMode: .fill)
+                .frame(width: w, height: 84).clipped()
+        } else {
+            Theme.panel2.frame(width: w, height: 84)
+        }
+    }
+}
+
+/// The two trim handles of the selected shot. They sit inside the shot, take at most a quarter
+/// of its width each (so the middle of a short shot stays clickable) and never reach over
+/// the neighbouring shots.
+struct TrimHandles: View {
+    @ObservedObject var model: EditorModel
+    let shot: Shot
+    let width: CGFloat
+
+    static func handleWidth(for width: CGFloat) -> CGFloat { max(3, min(9, width / 4)) }
+
+    var body: some View {
+        let handle = Self.handleWidth(for: width)
+        HStack(spacing: 0) {
+            TrimHandle(model: model, shot: shot, edge: .leading, width: handle)
+            Spacer(minLength: 0).allowsHitTesting(false)
+            TrimHandle(model: model, shot: shot, edge: .trailing, width: handle)
+        }
+        .frame(width: width, height: VideoTrack.height)
+    }
 }
 
 struct TrimHandle: View {
@@ -197,13 +282,14 @@ struct TrimHandle: View {
     @ObservedObject var model: EditorModel
     let shot: Shot
     let edge: Edge
+    var width: CGFloat = 9
 
     var body: some View {
         RoundedRectangle(cornerRadius: 3)
             .fill(Theme.yellow)
-            .frame(width: 9, height: 84)
-            .overlay(Capsule().fill(Color.black.opacity(0.6)).frame(width: 2, height: 22))
-            .contentShape(Rectangle().inset(by: -4))
+            .frame(width: width, height: VideoTrack.height)
+            .overlay(Capsule().fill(Color.black.opacity(0.6)).frame(width: min(2, width / 3), height: 22))
+            .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 1)
                 .onChanged { v in
                     guard let clip = model.clip(shot.clipID)?.analysis else { return }

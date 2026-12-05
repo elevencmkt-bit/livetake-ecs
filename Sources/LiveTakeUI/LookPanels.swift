@@ -24,6 +24,7 @@ struct ColorTab: View {
                 } else if let s = model.logSuggestion {
                     SuggestionCard(model: model, profile: s)
                 }
+                CameraProfileNote(model: model, clipID: clipID)
 
                 HStack {
                     SectionTitle(text: "Filters (LUT)")
@@ -33,7 +34,8 @@ struct ColorTab: View {
                     }
                     .buttonStyle(PillButtonStyle(kind: .ghost))
                 }
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                // Names only: the colour is judged on the large preview, which follows every change.
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                     LUTTile(model: model, clipID: clipID, lutID: nil, title: "None", selected: c.lutID == nil)
                     ForEach(model.lutEntries) { e in
                         LUTTile(model: model, clipID: clipID, lutID: e.id, title: e.title, selected: c.lutID == e.id)
@@ -76,7 +78,7 @@ struct ColorTab: View {
                         .disabled(model.clips.count < 2)
                 }
                 Button { model.compare.toggle() } label: {
-                    Label(model.compare ? "Hide before / after" : "Show before / after", systemImage: "rectangle.split.2x1")
+                    Label(model.compare ? "Hide before / after" : "Before / after, side by side", systemImage: "rectangle.split.2x1")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(PillButtonStyle(kind: model.compare ? .primary : .secondary))
@@ -91,6 +93,7 @@ struct ColorTab: View {
     func pct(_ v: Double) -> String { String(format: "%+d", Int((v * 100).rounded())) }
 }
 
+/// A LUT as a simple chip with its name (no thumbnail).
 struct LUTTile: View {
     @ObservedObject var model: EditorModel
     let clipID: String
@@ -102,22 +105,46 @@ struct LUTTile: View {
         Button {
             model.updateClipLook(clipID) { $0.lutID = lutID; if lutID != nil { $0.lutAmount = 1 } }
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Group {
-                    if let img = model.lutThumb(clipID: clipID, lutID: lutID) {
-                        Image(decorative: img, scale: 1).resizable().aspectRatio(16 / 9, contentMode: .fill)
-                    } else {
-                        Theme.panel2
-                    }
-                }
-                .frame(height: 58).frame(maxWidth: .infinity).clipped()
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(selected ? Theme.yellow : Theme.line, lineWidth: selected ? 2 : 1))
-                Text(title).font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(selected ? Theme.yellow : Theme.soft).lineLimit(1)
+            HStack(spacing: 6) {
+                Image(systemName: lutID == nil ? "circle.slash" : "camera.filters")
+                    .font(.system(size: 10.5))
+                Text(title).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                Spacer(minLength: 0)
             }
+            .foregroundStyle(selected ? Theme.yellow : Theme.soft)
+            .padding(.horizontal, 9).padding(.vertical, 7)
+            .frame(maxWidth: .infinity)
+            .background(RoundedRectangle(cornerRadius: 7).fill(selected ? Theme.yellow.opacity(0.1) : Theme.panel2))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(selected ? Theme.yellow : Theme.line, lineWidth: selected ? 1.5 : 1))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// What the camera wrote about this clip, so a wrong conversion is easy to spot.
+struct CameraProfileNote: View {
+    @ObservedObject var model: EditorModel
+    let clipID: String
+
+    var body: some View {
+        let hint: LogProfile? = model.clip(clipID)?.logHint
+        let project: LogProfile = model.look.logProfile
+        VStack(alignment: .leading, spacing: 6) {
+            Text(text(hint)).font(.system(size: 10.5)).foregroundStyle(Theme.muted)
+            if let hint, project != .none, project != hint {
+                HStack(spacing: 6) {
+                    Text("The project is on \(project.shortLabel).").font(.system(size: 11)).foregroundStyle(Theme.yellow)
+                    Spacer(minLength: 0)
+                    Button("Use \(hint.shortLabel)") { model.setLogProfile(hint) }.buttonStyle(PillButtonStyle(kind: .ghost))
+                }
+            }
+        }
+    }
+
+    func text(_ hint: LogProfile?) -> String {
+        guard let hint else { return "Camera file: no S-Log in its metadata." }
+        return "Camera file: recorded in \(hint.shortLabel)."
     }
 }
 

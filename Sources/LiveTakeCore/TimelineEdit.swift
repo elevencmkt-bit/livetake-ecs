@@ -106,6 +106,86 @@ public enum TimelineEdit {
         if let music { m.shots[i].beatCount = max(1, Int((d / music.beatInterval).rounded())) }
     }
 
+    // MARK: Pieces marked by hand (source viewer → timeline)
+
+    /// Where a piece dropped at `time` (seconds on the timeline) goes: before the first shot
+    /// whose middle is after `time`, so dropping on the left half of a shot puts it before,
+    /// on the right half after. Past the end it goes last.
+    public static func insertionIndex(_ m: Montage, at time: Double) -> Int {
+        var start: Double = 0
+        for (i, s) in m.shots.enumerated() {
+            let middle: Double = start + s.duration / 2
+            if time < middle { return i }
+            start += s.duration
+        }
+        return m.shots.count
+    }
+
+    /// Length for a piece starting at `absStart` in the music: the beat nearest to the length
+    /// Levi marked, between `minShot` and `room`. Without a beat that fits, the marked length.
+    static func beatLength(absStart: Double, proposed: Double, room: Double, music: MusicAnalysis) -> Double {
+        var best: Double? = nil
+        for b in music.beats {
+            let len: Double = b - absStart
+            if len < minShot - 1e-9 { continue }
+            if len > room + 1e-9 { break }
+            if best == nil || abs(len - proposed) < abs(best! - proposed) { best = len }
+        }
+        return best ?? min(proposed, room)
+    }
+
+    /// Puts the piece `sourceIn…sourceOut` of a clip on the timeline as a new shot at `index`.
+    /// The in-point stays where Levi marked it; the out-point moves to the nearest beat (with
+    /// `music`), so this cut and every cut after it stay on the beat. The shots after it move
+    /// later; if the video passes `maxDuration`, the end is shortened (on a beat) or the last
+    /// shots drop out. Returns the new shot's id, or nil when there is no room at that point.
+    @discardableResult
+    public static func insert(_ m: inout Montage, clipID: String, sourceIn: Double, sourceOut: Double,
+                              clipDuration: Double, at index: Int, cropX: Double = 0.5,
+                              music: MusicAnalysis?, maxDuration: Double = 30) -> UUID? {
+        guard clipDuration >= minShot else { return nil }
+        let i: Int = max(0, min(index, m.shots.count))
+        let inPoint: Double = min(max(0, sourceIn), clipDuration - minShot)
+        let outPoint: Double = min(clipDuration, max(sourceOut, inPoint + minShot))
+        let start: Double = m.startTime(of: i)
+        let room: Double = min(clipDuration - inPoint, maxDuration - start)
+        guard room >= minShot - 1e-9 else { return nil }
+        var d: Double = min(outPoint - inPoint, room)
+        var beats = 0
+        if let music, !music.beats.isEmpty {
+            d = beatLength(absStart: m.musicStart + start, proposed: d, room: room, music: music)
+            beats = max(1, Int((d / music.beatInterval).rounded()))
+        }
+        let shot = Shot(clipID: clipID, sourceStart: inPoint, duration: max(minShot, d),
+                        cropX: min(1, max(0, cropX)), beatCount: beats)
+        m.shots.insert(shot, at: i)
+        fitTail(&m, keeping: shot.id, music: music, maxDuration: maxDuration)
+        return shot.id
+    }
+
+    /// Shortens the end of the video to `maxDuration`: the last shot ends on an earlier beat,
+    /// or drops out when too little of it would stay. The shot `keeping` is never touched.
+    static func fitTail(_ m: inout Montage, keeping id: UUID, music: MusicAnalysis?, maxDuration: Double) {
+        while m.totalDuration > maxDuration + 1e-6, let last = m.shots.last, last.id != id {
+            let k: Int = m.shots.count - 1
+            let excess: Double = m.totalDuration - maxDuration
+            var d: Double = last.duration - excess
+            if d < minShot {
+                m.shots.removeLast()
+                continue
+            }
+            if let music {
+                let shotStart: Double = m.musicStart + m.startTime(of: k)
+                if let b = music.beats.lastIndex(where: { $0 <= shotStart + d + 1e-9 }),
+                   music.beats[b] - shotStart >= minShot {
+                    d = music.beats[b] - shotStart
+                }
+                m.shots[k].beatCount = max(1, Int((d / music.beatInterval).rounded()))
+            }
+            m.shots[k].duration = d
+        }
+    }
+
     /// "Swap this shot": the AI picks another piece of the same length (another moment of the
     /// same clip, or another clip) and leaves the rest of the edit untouched.
     @discardableResult

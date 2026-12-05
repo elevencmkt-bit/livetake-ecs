@@ -1,5 +1,6 @@
 import AVKit
 import LiveTakeCore
+import LiveTakeMedia
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -21,14 +22,25 @@ public struct EditorView: View {
             TopBar(model: model, onBack: onBack, renaming: $renaming)
             Divider().overlay(Theme.line)
             HStack(spacing: 0) {
-                MediaPanel(model: model).frame(width: 268)
-                Divider().overlay(Theme.line)
-                PreviewPanel(model: model).frame(maxWidth: .infinity)
+                // Colour comparison: the media panel steps aside so BEFORE / AFTER get the room;
+                // the inspector (colour controls) stays.
+                if !model.compare {
+                    MediaPanel(model: model).frame(width: 268)
+                    Divider().overlay(Theme.line)
+                }
+                if let clip = model.sourceClip, let a = clip.analysis {
+                    // A gallery clip open for marking IN / OUT (source viewer).
+                    SourceViewer(model: model, clip: clip, analysis: a).frame(maxWidth: .infinity)
+                } else {
+                    PreviewPanel(model: model).frame(maxWidth: .infinity)
+                }
                 Divider().overlay(Theme.line)
                 InspectorPanel(model: model).frame(width: 268)
             }
-            Divider().overlay(Theme.line)
-            TimelinePanel(model: model).frame(height: 226)
+            if !model.compareLarge {
+                Divider().overlay(Theme.line)
+                TimelinePanel(model: model).frame(height: 226)
+            }
         }
         .background(Theme.bg)
         .foregroundStyle(Theme.ink)
@@ -158,6 +170,9 @@ struct MediaPanel: View {
                 if model.clips.isEmpty {
                     DropHint(icon: "film.stack", text: "Drag 3–8 short clips here\n(MP4 / MOV from the camera)")
                 } else {
+                    Text("Click a clip to mark IN and OUT, then drag it to the timeline.")
+                        .font(.system(size: 10.5)).foregroundStyle(Theme.muted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                         ForEach(model.clips) { ClipTile(model: model, clip: $0) }
                     }
@@ -191,6 +206,7 @@ struct ClipTile: View {
     let clip: ClipItem
 
     var usedCount: Int { model.montage.shots.filter { $0.clipID == clip.id }.count }
+    var isOpen: Bool { model.sourceClipID == clip.id }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -216,6 +232,7 @@ struct ClipTile: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(isOpen ? Theme.yellow : Color.clear, lineWidth: 2))
             HStack(spacing: 4) {
                 switch clip.status {
                 case .analyzing:
@@ -231,10 +248,16 @@ struct ClipTile: View {
             .font(.system(size: 10.5, weight: .medium))
             .lineLimit(1)
         }
+        .contentShape(Rectangle())
+        .onTapGesture { model.openSource(clip.id) }
+        .onDrag { NSItemProvider(object: EditorModel.dragToken(clip.id) as NSString) }
         .contextMenu {
+            Button("Open to mark IN / OUT") { model.openSource(clip.id) }
+            Button("Add marked piece at playhead") { model.insertPiece(clip.id) }
+            Divider()
             Button("Remove from project") { model.removeClip(clip.id) }
         }
-        .help(clip.url.path)
+        .help("\(clip.url.path)\nClick to open and mark IN / OUT · drag to the timeline to add the marked piece")
     }
 }
 
@@ -284,8 +307,9 @@ struct PreviewPanel: View {
     var body: some View {
         VStack(spacing: 10) {
             GeometryReader { g in
-                let h = g.size.height
-                let w = h * 9 / 16
+                let aspect = model.compare ? Self.compareAspect : 9.0 / 16.0
+                let w = min(g.size.width, g.size.height * aspect)
+                let h = w / aspect
                 ZStack {
                     RoundedRectangle(cornerRadius: 10).fill(Color.black)
                     if model.montage.shots.isEmpty {
@@ -301,21 +325,28 @@ struct PreviewPanel: View {
                         PlayerLayerView(player: model.player)
                     }
                     if model.compare, !model.montage.shots.isEmpty {
-                        HStack {
-                            CompareTag(text: "BEFORE")
-                            Spacer()
-                            CompareTag(text: "AFTER")
+                        let frameW = w * Self.compareFrameFraction
+                        ZStack(alignment: .topLeading) {
+                            CompareTag(text: "BEFORE").padding(10)
+                            CompareTag(text: "AFTER", highlight: true).padding(10)
+                                .offset(x: w - frameW)
                         }
-                        .padding(10)
-                        .frame(maxHeight: .infinity, alignment: .top)
+                        .frame(width: w, height: h, alignment: .topLeading)
                         .allowsHitTesting(false)
                     }
                 }
                 .frame(width: w, height: h)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line))
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onTapGesture { model.togglePlay() }
+            }
+            if model.compareLarge {
+                // The timeline is hidden: scrub here (both sides follow the playhead).
+                ThinSlider(value: Binding(get: { model.currentTime },
+                                          set: { model.scrubCompare(to: $0) }),
+                           range: 0...max(0.01, model.montage.totalDuration))
+                    .padding(.horizontal, 4)
             }
             HStack(spacing: 14) {
                 Text(formatTime(model.currentTime)).font(.system(size: 12, weight: .semibold, design: .monospaced))
@@ -334,10 +365,31 @@ struct PreviewPanel: View {
                 .buttonStyle(PillButtonStyle(kind: model.compare ? .primary : .secondary))
                 .keyboardShortcut("b", modifiers: .command)
                 .disabled(model.montage.shots.isEmpty)
-                .help("Split view: the original on the left, with conversion, colour and LUT on the right (⌘B)")
+                .help("Side by side: the original on the left, with conversion, colour, LUT and sharpness on the right (⌘B)")
+                if model.compare {
+                    Button { model.compareLarge.toggle() } label: {
+                        Label(model.compareLarge ? "Smaller" : "Larger",
+                              systemImage: model.compareLarge ? "arrow.down.right.and.arrow.up.left"
+                                                              : "arrow.up.left.and.arrow.down.right")
+                    }
+                    .buttonStyle(PillButtonStyle(kind: .ghost))
+                    .keyboardShortcut("f", modifiers: [.command, .shift])
+                    .help("Hide the timeline to see both sides as big as possible (⇧⌘F)")
+                }
             }
         }
         .padding(16)
+    }
+
+    /// Width of one 9:16 frame over the width of the whole comparison.
+    static var compareFrameFraction: CGFloat {
+        let size = CompositionBuilder.comparePreviewSize
+        return size.width / RenderPlan(shots: [], renderSize: size, sideBySide: true).outputSize.width
+    }
+
+    static var compareAspect: CGFloat {
+        let out = RenderPlan(shots: [], renderSize: CompositionBuilder.comparePreviewSize, sideBySide: true).outputSize
+        return out.width / out.height
     }
 
     var emptyText: String {
@@ -382,10 +434,12 @@ struct DemoFrame: View {
 
 struct CompareTag: View {
     let text: String
+    var highlight = false
     var body: some View {
         Text(text).font(.system(size: 10, weight: .bold)).tracking(1)
+            .foregroundStyle(highlight ? Color.black : Theme.ink)
             .padding(.horizontal, 6).padding(.vertical, 3)
-            .background(Color.black.opacity(0.6)).cornerRadius(4)
+            .background(highlight ? Theme.yellow : Color.black.opacity(0.6)).cornerRadius(4)
     }
 }
 

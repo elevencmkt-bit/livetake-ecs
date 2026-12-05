@@ -155,12 +155,19 @@ public final class ProjectLibrary: ObservableObject {
         let names = ["Ferrari · Orlando", "Avenue booth · day 2", "Sarah 30 mm test", "Coverings recap"]
         let hues: [Double] = [0.0, 0.58, 0.08, 0.33]
         let now = Date(timeIntervalSince1970: 1_765_000_000)
-        lib.projects = names.enumerated().map { i, n in
-            Summary(id: UUID(), name: n, modified: now.addingTimeInterval(-Double(i) * 86_400 * 1.5),
-                    created: now.addingTimeInterval(-Double(i) * 86_400 * 2), clipCount: 5 + i, shotCount: 11 + i * 2,
-                    duration: 30 - Double(i) * 2.5, conversion: i == 0 ? .sLog2 : .none,
-                    cover: EditorModel.demoFrame(hue: hues[i], seed: i))
+        var list: [Summary] = []
+        for (i, n) in names.enumerated() {
+            // Plain steps, explicit types: quick for the compiler (CI type-check limit).
+            let k: Double = Double(i)
+            let modified: Date = now.addingTimeInterval(-k * 129_600)
+            let created: Date = now.addingTimeInterval(-k * 172_800)
+            let duration: Double = 30 - k * 2.5
+            let conversion: LogProfile = i == 0 ? .sLog2 : .none
+            let cover: CGImage? = EditorModel.demoFrame(hue: hues[i], seed: i)
+            list.append(Summary(id: UUID(), name: n, modified: modified, created: created, clipCount: 5 + i,
+                                shotCount: 11 + i * 2, duration: duration, conversion: conversion, cover: cover))
         }
+        lib.projects = list
         return lib
     }
 }

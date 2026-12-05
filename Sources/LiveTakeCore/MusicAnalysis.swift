@@ -125,16 +125,23 @@ public enum BeatAnalyzer {
         let n = frameSize
         let frames = x.count >= n ? (x.count - n) / hop + 1 : 0
         guard frames > 0 else { return ([], []) }
-        let window = (0..<n).map { 0.5 - 0.5 * cos(2 * Double.pi * Double($0) / Double(n)) }
+        var window = [Double](repeating: 0, count: n)
+        for i in 0..<n {
+            let phase: Double = 2 * Double.pi * Double(i) / Double(n)
+            window[i] = 0.5 - 0.5 * cos(phase)
+        }
         let fft = FFT(size: n)
         let bandCount = 24
         let lo = 40.0, hi = min(10_000, sampleRate / 2 - 1)
         var bands: [Range<Int>] = []
         for b in 0..<bandCount {
-            let f0 = lo * pow(hi / lo, Double(b) / Double(bandCount))
-            let f1 = lo * pow(hi / lo, Double(b + 1) / Double(bandCount))
-            let k0 = max(1, Int((f0 * Double(n) / sampleRate).rounded(.down)))
-            let k1 = max(k0 + 1, min(n / 2, Int((f1 * Double(n) / sampleRate).rounded(.down))))
+            let ratio: Double = hi / lo
+            let f0: Double = lo * pow(ratio, Double(b) / Double(bandCount))
+            let f1: Double = lo * pow(ratio, Double(b + 1) / Double(bandCount))
+            let bin0: Double = (f0 * Double(n) / sampleRate).rounded(.down)
+            let bin1: Double = (f1 * Double(n) / sampleRate).rounded(.down)
+            let k0: Int = max(1, Int(bin0))
+            let k1: Int = max(k0 + 1, min(n / 2, Int(bin1)))
             bands.append(k0..<k1)
         }
         var prev = [Double](repeating: 0, count: bandCount)

@@ -94,31 +94,45 @@ public enum SegmentPicker {
                                    avoiding used: [ClosedRange<Double>] = [],
                                    step: Double = 0.1) -> Segment? {
         guard duration > 0, clip.duration >= duration - 1e-6 else { return nil }
-        let guardSec = clip.duration - duration >= 2 * edgeGuard ? edgeGuard : max(0, (clip.duration - duration) / 2)
-        let first = guardSec
-        let last = clip.duration - duration - guardSec
+        let room: Double = clip.duration - duration
+        let guardSec: Double = room >= 2 * edgeGuard ? edgeGuard : max(0, room / 2)
+        let first: Double = guardSec
+        let last: Double = room - guardSec
         guard last >= first - 1e-6 else { return nil }
         var best: Segment?
-        var t = first
+        // Same maths as before, written with explicit types and small steps so the type
+        // checker of the Command Line Tools on macOS 26 handles it quickly.
+        var t: Double = first
         while t <= last + 1e-6 {
-            let range = t...(t + duration)
-            let overlap = used.map { overlapLength(range, $0) }.reduce(0, +)
+            let range: ClosedRange<Double> = t...(t + duration)
+            var overlap: Double = 0
+            for u in used { overlap += overlapLength(range, u) }
             if overlap <= duration * 0.25 {
                 let window = clip.samples(in: t, t + duration)
-                var score: Double
-                var focus = 0.5
-                if window.isEmpty {
-                    score = 0
-                } else {
-                    let scores = window.map(frameScore)
+                var score: Double = 0
+                var focus: Double = 0.5
+                if !window.isEmpty {
+                    var sum: Double = 0
+                    var worst: Double = .infinity
+                    var weightSum: Double = 0
+                    var focusSum: Double = 0
+                    for sample in window {
+                        let s: Double = frameScore(sample)
+                        sum += s
+                        worst = min(worst, s)
+                        let weight: Double = max(0.05, s + 0.5)
+                        weightSum += weight
+                        focusSum += sample.focusX * weight
+                    }
                     // The worst moment matters: a single blurred or shaky frame spoils a shot.
-                    score = 0.8 * scores.reduce(0, +) / Double(scores.count) + 0.2 * (scores.min() ?? 0)
-                    let weights = window.map { max(0.05, frameScore($0) + 0.5) }
-                    focus = zip(window, weights).map { $0.focusX * $1 }.reduce(0, +) / weights.reduce(0, +)
+                    let mean: Double = sum / Double(window.count)
+                    score = 0.8 * mean + 0.2 * worst
+                    focus = focusSum / weightSum
                 }
-                let mid = (clip.duration - duration) / 2
-                let span = max(0.5, clip.duration / 2)
-                score += 0.03 * (1 - min(1, abs(t - mid) / span))
+                let mid: Double = room / 2
+                let span: Double = max(0.5, clip.duration / 2)
+                let centred: Double = 1 - min(1, abs(t - mid) / span)
+                score += 0.03 * centred
                 score -= overlap / duration
                 if best == nil || score > best!.score {
                     best = Segment(clipID: clip.id, start: t, duration: duration, score: score, focusX: focus)

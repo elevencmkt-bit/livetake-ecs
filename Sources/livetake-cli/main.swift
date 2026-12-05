@@ -7,7 +7,7 @@ import SwiftUI
 
 // livetake-cli: headless helper used by CI and for measuring times on a Mac.
 //   livetake-cli auto-edit <clips folder> <music file> <out.mp4> [seed] [--4k] [--slog2] [--effects]
-//   livetake-cli screenshot <out.png> [editor|color|video|export|projects]
+//   livetake-cli screenshot <out.png> [editor|color|video|export|projects|source]
 //   livetake-cli lut-test <out.cube>          (a warm test LUT, generated)
 //   livetake-cli test-track <out.wav>
 //   livetake-cli demo-clips <folder> [count]
@@ -129,7 +129,7 @@ case "auto-edit":
     print("folder → final file: \(seconds(since: t0))")
 
 case "screenshot":
-    guard args.count >= 3 else { fail("usage: livetake-cli screenshot <out.png> [editor|color|video|export|projects]") }
+    guard args.count >= 3 else { fail("usage: livetake-cli screenshot <out.png> [editor|color|video|export|projects|source]") }
     let out = URL(fileURLWithPath: args[2])
     let mode = args.count >= 4 ? args[3] : "editor"
     await MainActor.run {
@@ -146,6 +146,7 @@ case "screenshot":
                 model.compare = true
             case "video": model.inspectorTab = .video
             case "export": model.exportState = .options
+            case "source": model.openSource("C0042")
             default: break
             }
             content = AnyView(EditorView(model: model, onBack: {}))
