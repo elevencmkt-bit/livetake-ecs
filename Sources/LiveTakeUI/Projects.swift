@@ -230,7 +230,7 @@ public struct ProjectsView: View {
                     .background(RoundedRectangle(cornerRadius: 12).stroke(Theme.line, style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
                 } else {
                     MaybeScroll(axis: .vertical) {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 260, maximum: 340), spacing: 14)], alignment: .leading, spacing: 14) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 300, maximum: 360), spacing: 16)], alignment: .leading, spacing: 14) {
                             ForEach(library.projects) { p in
                                 ProjectCard(project: p,
                                             onOpen: { library.open(p.id) },
@@ -330,6 +330,7 @@ struct ProjectCard: View {
             }
         }
         .padding(12)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 12).fill(Theme.panel))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(hover ? Color(hex: 0x3A404A) : Theme.line))
         .onHover { hover = $0 }
