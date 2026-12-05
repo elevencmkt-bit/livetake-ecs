@@ -1,0 +1,49 @@
+name: Build
+
+on:
+  push:
+    branches: [main, "brian/**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: swift --version && sw_vers
+      - name: Tests
+        run: swift test 2>&1 | grep -vE '^\[[0-9]+/[0-9]+\]|warning:' | tail -150
+        shell: bash -o pipefail {0}
+      - name: App and DMG
+        run: Packaging/build_app.sh dist
+      - name: Timings (synthetic 4K clips + test beat)
+        shell: bash -o pipefail {0}
+        run: |
+          swift build -c release --product livetake-cli
+          CLI="$(swift build -c release --show-bin-path)/livetake-cli"
+          LIVETAKE_DEMO_4K=1 "$CLI" demo-clips "$RUNNER_TEMP/clips" 5
+          "$CLI" test-track "$RUNNER_TEMP/beat.wav"
+          "$CLI" auto-edit "$RUNNER_TEMP/clips" "$RUNNER_TEMP/beat.wav" dist/LiveTake-sample.mp4 | tee dist/timings.txt
+      - name: Screenshot
+        run: |
+          CLI="$(swift build -c release --show-bin-path)/livetake-cli"
+          "$CLI" screenshot dist/LiveTake-editor.png
+          # Screenshot also printed in the log (base64) so it can be read without downloading artifacts.
+          sips -Z 1440 dist/LiveTake-editor.png --out "$RUNNER_TEMP/small.png" >/dev/null
+          echo "----BEGIN SCREENSHOT----"; base64 -i "$RUNNER_TEMP/small.png" | fold -w 2000; echo "----END SCREENSHOT----"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiveTake
+          path: |
+            dist/LiveTake.dmg
+            dist/LiveTake-editor.png
+            dist/LiveTake-sample.mp4
+            dist/timings.txt
+          retention-days: 14
