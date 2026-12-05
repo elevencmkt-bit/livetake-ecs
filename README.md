@@ -30,17 +30,19 @@ Order of the treatment, every frame: framing 9:16 + zoom → S-Log conversion �
 
 ![LiveTake editor](docs/editor.png)
 
-## Measured times (CI, GitHub's virtual Mac, 5 generated 4K clips, 33 s of footage)
+## Measured times (CI, GitHub's virtual Mac, 5 generated 4K clips, 33 s of footage, 28 s video)
 
-| Step | Time |
-|---|---|
-| Music: beats and energy | 0.1 s |
-| Reading the 5 clips (two at a time, low priority) | 22 s |
-| AI edit | < 10 ms |
-| Preview after any edit | instant (nothing is rendered) |
-| Export 1080×1920, 28 s video | 4.4 s |
+| Step | 0.1.0 run | 0.2.0 run |
+|---|---|---|
+| Music: beats and energy | 0.1 s | 0.1–0.3 s |
+| Reading the 5 clips (two at a time, low priority) | 22 s | 67–71 s (slower runner: the plain export also took 2.6× longer) |
+| AI edit | < 10 ms | < 10 ms |
+| Preview after any edit or look change | instant | instant (colour, effects and text are drawn per frame, nothing is rendered ahead) |
+| Export 1080×1920, no treatment | 4.4 s | 11.6 s |
+| Export 1080×1920, S-Log2 + colour + flash + zoom + fades + text | — | 16.9 s |
+| Export 2160×3840 HEVC, same look | — | 36.3 s |
 
-A real Apple Silicon Mac should be faster than the virtual one. The app shows the times measured on Levi's Mac under "Times on this Mac".
+The virtual Mac has no real GPU, so a real Apple Silicon Mac should be much faster. The app shows the times measured on Levi's Mac under "Times on this Mac".
 
 ## Build
 
