@@ -9,6 +9,8 @@ import LiveTakeCore
 public enum CompositionBuilder {
     public static let exportSize = CGSize(width: 1080, height: 1920)
     public static let previewSize = CGSize(width: 540, height: 960)
+    /// Each of the two frames of the colour comparison: bigger, it is shown large.
+    public static let comparePreviewSize = CGSize(width: 720, height: 1280)
 
     public struct Result {
         public let composition: AVMutableComposition
@@ -36,7 +38,7 @@ public enum CompositionBuilder {
 
     public static func build(montage: Montage, clips: [String: URL], music: URL?,
                              renderSize: CGSize, inputs: LookInputs = LookInputs(),
-                             frameRate: Int32 = 30) async throws -> Result {
+                             sideBySide: Bool = false, frameRate: Int32 = 30) async throws -> Result {
         let composition = AVMutableComposition()
         guard let videoTrack = composition.addMutableTrack(withMediaType: .video,
                                                            preferredTrackID: kCMPersistentTrackID_Invalid) else {
@@ -67,14 +69,15 @@ public enum CompositionBuilder {
 
         // Every frame goes through the Grader: framing, colour, effects and text, on the GPU.
         // Changing the look later only updates `state`, so the preview stays instant.
-        let state = RenderState(plan: RenderPlan(shots: planned, renderSize: renderSize), inputs: inputs)
+        let plan = RenderPlan(shots: planned, renderSize: renderSize, sideBySide: sideBySide)
+        let state = RenderState(plan: plan, inputs: inputs)
         let videoComposition = AVMutableVideoComposition(asset: composition) { request in
             let current = state
             let image = Grader.render(source: request.sourceImage, time: request.compositionTime.seconds,
                                       plan: current.plan, inputs: current.inputs)
             request.finish(with: image, context: Grader.context)
         }
-        videoComposition.renderSize = renderSize
+        videoComposition.renderSize = plan.outputSize
         videoComposition.frameDuration = CMTime(value: 1, timescale: frameRate)
         videoComposition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
         videoComposition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2

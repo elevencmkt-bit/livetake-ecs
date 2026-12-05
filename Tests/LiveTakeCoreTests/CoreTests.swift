@@ -73,7 +73,11 @@ final class BeatAnalyzerTests: XCTestCase {
         let sr = BeatAnalyzer.preferredSampleRate
         let a = BeatAnalyzer.analyze(samples: clickTrack(bpm: 120, seconds: 30), sampleRate: sr)
         // The accented click is every 4th starting at 0.25 s: 0.25, 2.25, 4.25…
-        let downbeats = a.beats.indices.filter { a.isDownbeat($0) }.map { a.beats[$0] }.filter { $0 > 4 && $0 < 26 }
+        var downbeats: [Double] = []
+        for i in a.beats.indices where a.isDownbeat(i) {
+            let t: Double = a.beats[i]
+            if t > 4 && t < 26 { downbeats.append(t) }
+        }
         XCTAssertFalse(downbeats.isEmpty)
         for d in downbeats {
             let phase = (d - 0.25).truncatingRemainder(dividingBy: 2.0)
@@ -86,7 +90,12 @@ final class PlannerTests: XCTestCase {
     let music = BeatAnalyzer.analyze(samples: clickTrack(bpm: 120, seconds: 60), sampleRate: BeatAnalyzer.preferredSampleRate)
 
     func clips() -> [ClipAnalysis] {
-        (0..<5).map { fakeClip("C\($0)", duration: 6 + Double($0), motion: 0.2 + 0.12 * Double($0), recorded: Double(100 * $0)) }
+        var out: [ClipAnalysis] = []
+        for i in 0..<5 {
+            let k = Double(i)
+            out.append(fakeClip("C\(i)", duration: 6 + k, motion: 0.2 + 0.12 * k, recorded: 100 * k))
+        }
+        return out
     }
 
     func testMontageFitsThirtySecondsAndCutsOnBeats() {
@@ -238,5 +247,107 @@ final class TimelineEditTests: XCTestCase {
         let out = m.shots[0].sourceEnd
         TimelineEdit.trimStart(&m, at: 0, sourceStart: m.shots[0].sourceStart + 0.3)
         XCTAssertEqual(m.shots[0].sourceEnd, out, accuracy: 1e-9)
+    }
+
+    /// A click on the timeline selects exactly the shot drawn under the cursor, at any zoom,
+    /// with short and long shots, at the start and at the end; nothing outside the edit.
+    func testClickSelectsTheShotUnderTheCursor() {
+        let durations: [Double] = [0.25, 3.5, 0.4, 0.3, 2.0, 0.26]
+        let m = Montage(shots: durations.map { Shot(clipID: "c", sourceStart: 0, duration: $0) })
+        for zoom in [18.0, 46.0, 140.0] {
+            var start = 0.0
+            for (i, d) in durations.enumerated() {
+                // Left edge, middle and right edge (in points) of each block as drawn.
+                let left: Double = start * zoom + 0.5
+                let right: Double = (start + d) * zoom - 2.5
+                for x in [left, (left + right) / 2, right] {
+                    XCTAssertEqual(m.shotIndex(clickedAt: x / zoom), i, "zoom \(zoom), shot \(i), x \(x)")
+                }
+                start += d
+            }
+            XCTAssertNil(m.shotIndex(clickedAt: -1 / zoom))
+            XCTAssertNil(m.shotIndex(clickedAt: m.totalDuration + 4 / zoom))
+        }
+    }
+    // MARK: Pieces marked in the source viewer
+
+    func testDropPositionPicksTheGapUnderTheCursor() {
+        let m = Montage(shots: [2.0, 1.0, 3.0].map { Shot(clipID: "c", sourceStart: 0, duration: $0) })
+        XCTAssertEqual(TimelineEdit.insertionIndex(m, at: -1), 0)
+        XCTAssertEqual(TimelineEdit.insertionIndex(m, at: 0.9), 0)   // left half of shot 1
+        XCTAssertEqual(TimelineEdit.insertionIndex(m, at: 1.1), 1)   // right half of shot 1
+        XCTAssertEqual(TimelineEdit.insertionIndex(m, at: 2.6), 2)
+        XCTAssertEqual(TimelineEdit.insertionIndex(m, at: 5.0), 3)
+        XCTAssertEqual(TimelineEdit.insertionIndex(m, at: 40), 3)
+        XCTAssertEqual(TimelineEdit.insertionIndex(Montage(), at: 3), 0)
+    }
+
+    func testInsertedPieceLandsOnTheBeatAndKeepsTheOthersOnIt() {
+        let (m0, _) = sample()
+        var m = m0
+        // Make room under 30 s so nothing is trimmed in this check.
+        while m.totalDuration > 24 { m.shots.removeLast() }
+        let before = m
+        let id = TimelineEdit.insert(&m, clipID: "C2", sourceIn: 1.3, sourceOut: 2.77, clipDuration: 8,
+                                     at: 2, cropX: 0.3, music: music)
+        XCTAssertNotNil(id)
+        XCTAssertEqual(m.shots.count, before.shots.count + 1)
+        XCTAssertEqual(m.shots[2].id, id)
+        XCTAssertEqual(m.shots[2].clipID, "C2")
+        XCTAssertEqual(m.shots[2].sourceStart, 1.3, accuracy: 1e-9)      // in-point as marked
+        XCTAssertEqual(m.shots[2].cropX, 0.3, accuracy: 1e-9)
+        XCTAssertEqual(m.shots[2].duration, 1.47, accuracy: music.beatInterval / 2 + 1e-6)
+        // Shots before it untouched; shots after it unchanged, only later.
+        XCTAssertEqual(Array(m.shots[0..<2]), Array(before.shots[0..<2]))
+        XCTAssertEqual(Array(m.shots[3...]), Array(before.shots[2...]))
+        // Every cut still on a beat. The new cut is exact; the later ones move by whole beats,
+        // and detected beats can differ by one analysis hop (23 ms, less than a frame).
+        for k in m.shots.indices {
+            let end = m.musicStart + m.startTime(of: k) + m.shots[k].duration
+            let b = music.nearestBeat(to: end)!
+            XCTAssertLessThan(abs(music.beats[b] - end), k <= 2 ? 0.001 : 0.04, "cut after shot \(k)")
+        }
+        // One undo step brings the edit back.
+        var h = EditHistory(before)
+        h.apply { _ = TimelineEdit.insert(&$0, clipID: "C2", sourceIn: 1.3, sourceOut: 2.77, clipDuration: 8, at: 2, music: self.music) }
+        h.undo()
+        XCTAssertEqual(h.current, before)
+    }
+
+    func testInsertKeepsTheVideoUnderTheLimit() {
+        // 29 s on the beat grid: 14 shots of 4 beats and one of 2.
+        let b = music.beats
+        var shots: [Shot] = []
+        var k = 4
+        for n in 0..<15 {
+            let len = n < 14 ? 4 : 2
+            shots.append(Shot(clipID: "C\(n % 4)", sourceStart: 1, duration: b[k + len] - b[k], beatCount: len))
+            k += len
+        }
+        var m = Montage(shots: shots, musicStart: b[4])
+        XCTAssertGreaterThan(m.totalDuration, 28)
+        XCTAssertLessThan(m.totalDuration, 30)
+        let id = TimelineEdit.insert(&m, clipID: "C1", sourceIn: 2, sourceOut: 4, clipDuration: 8, at: 1, music: music)!
+        XCTAssertLessThanOrEqual(m.totalDuration, 30 + 1e-6)
+        XCTAssertEqual(m.index(of: id), 1)
+        XCTAssertEqual(m.shots[1].sourceStart, 2, accuracy: 1e-9)
+        XCTAssertTrue(m.shots.allSatisfy { $0.duration >= TimelineEdit.minShot - 1e-9 })
+        // The last cut is still on a beat.
+        let end = m.musicStart + m.totalDuration
+        XCTAssertLessThan(abs(music.beats[music.nearestBeat(to: end)!] - end), 0.01)
+    }
+
+    func testInsertStaysInsideTheClipAndNeedsRoom() {
+        var m = Montage()
+        // Out-point past the end of the clip, no music: clamped to the clip.
+        let id = TimelineEdit.insert(&m, clipID: "c", sourceIn: 4.5, sourceOut: 9, clipDuration: 5, at: 0, music: nil)
+        XCTAssertNotNil(id)
+        XCTAssertLessThanOrEqual(m.shots[0].sourceEnd, 5 + 1e-9)
+        XCTAssertGreaterThanOrEqual(m.shots[0].duration, TimelineEdit.minShot - 1e-9)
+        // A full 30 s video has no room at its very end.
+        var full = Montage(shots: [Shot(clipID: "c", sourceStart: 0, duration: 30)])
+        XCTAssertNil(TimelineEdit.insert(&full, clipID: "c", sourceIn: 0, sourceOut: 2, clipDuration: 5,
+                                         at: 1, music: nil))
+        XCTAssertEqual(full.shots.count, 1)
     }
 }

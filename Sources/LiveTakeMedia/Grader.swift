@@ -34,12 +34,27 @@ public struct RenderPlan: Sendable {
     public var total: Double
     public var renderSize: CGSize
     public var flashCuts: [Double]
+    /// Colour comparison: two full 9:16 frames side by side, BEFORE (framing only) on the
+    /// left and AFTER (conversion, light and colour, LUT, sharpness) on the right, same frame.
+    /// `renderSize` stays the size of one frame; the composition is `outputSize`.
+    public var sideBySide: Bool
 
-    public init(shots: [PlannedShot], renderSize: CGSize) {
+    public init(shots: [PlannedShot], renderSize: CGSize, sideBySide: Bool = false) {
         self.shots = shots
         self.renderSize = renderSize
+        self.sideBySide = sideBySide
         total = shots.last.map { $0.start + $0.duration } ?? 0
         flashCuts = shots.filter(\.flash).map(\.start)
+    }
+
+    /// Space between the two frames of the comparison.
+    public static func sideBySideGap(for frame: CGSize) -> CGFloat { (frame.width / 24).rounded() }
+
+    /// Size of what the renderer outputs: one frame, or two side by side.
+    public var outputSize: CGSize {
+        guard sideBySide else { return renderSize }
+        let gap = Self.sideBySideGap(for: renderSize)
+        return CGSize(width: renderSize.width * 2 + gap, height: renderSize.height)
     }
 
     public func shot(at t: Double) -> PlannedShot? {
@@ -49,21 +64,18 @@ public struct RenderPlan: Sendable {
     }
 }
 
-/// What changes without rebuilding the composition: the look, the LUTs, before/after.
+/// What changes without rebuilding the composition: the look and the LUTs.
 public struct LookInputs: @unchecked Sendable {
     public var look: ProjectLook
     public var luts: [String: CubeLUT]
-    /// Split screen: original on the left half, treated on the right.
-    public var compare: Bool
     /// Pre-rendered text at the render size.
     public var titleImage: CGImage?
     public var endCardImage: CGImage?
 
-    public init(look: ProjectLook = ProjectLook(), luts: [String: CubeLUT] = [:], compare: Bool = false,
+    public init(look: ProjectLook = ProjectLook(), luts: [String: CubeLUT] = [:],
                 titleImage: CGImage? = nil, endCardImage: CGImage? = nil) {
         self.look = look
         self.luts = luts
-        self.compare = compare
         self.titleImage = titleImage
         self.endCardImage = endCardImage
     }
@@ -151,12 +163,9 @@ public enum Grader {
         // Colour
         var image = grade(framed, clipID: shot.clipID, inputs: inputs)
         image = sharpen(image, amount: inputs.look.sharpen, renderHeight: size.height)
-        if inputs.compare {
-            let half = CGRect(x: 0, y: 0, width: size.width / 2, height: size.height)
-            let divider = CIImage(color: CIColor(red: 1, green: 0.82, blue: 0.25))
-                .cropped(to: CGRect(x: size.width / 2 - max(1, size.width / 540), y: 0,
-                                    width: max(2, size.width / 270), height: size.height))
-            image = divider.composited(over: framed.cropped(to: half).composited(over: image))
+        if plan.sideBySide {
+            // Colour check: no fades, flash or text, so both sides show the picture itself.
+            return sideBySide(before: framed, after: image.cropped(to: rect), frame: size)
         }
 
         // Effects
@@ -177,6 +186,15 @@ public enum Grader {
         }
         if fade < 1 { image = scale(image, by: fade, lift: 0) }
         return image.cropped(to: rect)
+    }
+
+    /// BEFORE on the left, AFTER on the right, a dark gap between them.
+    public static func sideBySide(before: CIImage, after: CIImage, frame size: CGSize) -> CIImage {
+        let gap = RenderPlan.sideBySideGap(for: size)
+        let full = CGRect(x: 0, y: 0, width: size.width * 2 + gap, height: size.height)
+        let background = CIImage(color: CIColor(red: 0.06, green: 0.06, blue: 0.07)).cropped(to: full)
+        let right = after.transformed(by: CGAffineTransform(translationX: size.width + gap, y: 0))
+        return right.composited(over: before.composited(over: background)).cropped(to: full)
     }
 
     // MARK: Framing
@@ -271,16 +289,23 @@ public enum Grader {
     static func applyCube(_ img: CIImage, _ lut: CubeLUT, key: String) -> CIImage {
         var input = img
         if !lut.hasDefaultDomain {
-            let lo = lut.domainMin, hi = lut.domainMax
-            func k(_ i: Int) -> CGFloat { CGFloat(1 / max(1e-9, hi[i] - lo[i])) }
-            func o(_ i: Int) -> CGFloat { CGFloat(-lo[i] / max(1e-9, hi[i] - lo[i])) }
-            input = input.applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: k(0), y: 0, z: 0, w: 0),
-                "inputGVector": CIVector(x: 0, y: k(1), z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: k(2), w: 0),
+            // Domain → 0…1 per channel: v × k + o (explicit types keep the type checker fast).
+            var k: [CGFloat] = [1, 1, 1]
+            var o: [CGFloat] = [0, 0, 0]
+            for i in 0..<3 {
+                let lo: Double = lut.domainMin[i]
+                let width: Double = max(1e-9, lut.domainMax[i] - lo)
+                k[i] = CGFloat(1 / width)
+                o[i] = CGFloat(-lo / width)
+            }
+            let parameters: [String: Any] = [
+                "inputRVector": CIVector(x: k[0], y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: k[1], z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: k[2], w: 0),
                 "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
-                "inputBiasVector": CIVector(x: o(0), y: o(1), z: o(2), w: 0),
-            ])
+                "inputBiasVector": CIVector(x: o[0], y: o[1], z: o[2], w: 0),
+            ]
+            input = input.applyingFilter("CIColorMatrix", parameters: parameters)
         }
         return input.applyingFilter("CIColorCube", parameters: [
             "inputCubeDimension": lut.size,
@@ -349,7 +374,8 @@ public enum Grader {
             out = sharpen(grade(framed, clipID: clipID, inputs: inputs), amount: inputs.look.sharpen,
                           renderHeight: renderSize.height).cropped(to: rect)
         }
-        return context.createCGImage(out, from: CGRect(origin: .zero, size: renderSize), format: .RGBA8,
+        let outSize = plan?.outputSize ?? renderSize
+        return context.createCGImage(out, from: CGRect(origin: .zero, size: outSize), format: .RGBA8,
                                      colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
     }
 

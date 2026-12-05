@@ -97,16 +97,29 @@ final class GraderTests: XCTestCase {
         look.fadeIn = true
         let first = centre(Grader.render(source: flat(0.6, 0.6, 0.6), time: 0, plan: p, inputs: LookInputs(look: look)))
         XCTAssertLessThan(first[0], 0.02)
-        // Split screen: left = original, right = treated.
-        look.fadeIn = false
+    }
+
+    func testSideBySideShowsTheSameFrameBeforeAndAfter() {
+        var look = ProjectLook()
+        look.fadeIn = true          // ignored in the comparison: both sides show the picture
+        look.title = TextCard(enabled: true, line1: "Title", line2: "")
         var c = ClipLook()
         c.exposure = 2
         look.clips["A"] = c
-        let img = Grader.render(source: flat(0.3, 0.3, 0.3), time: 1, plan: p, inputs: LookInputs(look: look, compare: true))
-        let left = Grader.pixel(img, at: CGPoint(x: 10, y: 80))
-        let right = Grader.pixel(img, at: CGPoint(x: 80, y: 80))
-        XCTAssertEqual(left[0], 0.3, accuracy: 0.01)
-        XCTAssertGreaterThan(right[0], 0.45)
+        var p = plan(flash: true)
+        p.sideBySide = true
+        let gap = RenderPlan.sideBySideGap(for: size)
+        XCTAssertEqual(p.outputSize, CGSize(width: size.width * 2 + gap, height: size.height))
+        let img = Grader.render(source: flat(0.3, 0.3, 0.3), time: 0, plan: p, inputs: LookInputs(look: look))
+        XCTAssertEqual(img.extent, CGRect(origin: .zero, size: p.outputSize))
+        let before = Grader.pixel(img, at: CGPoint(x: 45, y: 80))
+        let after = Grader.pixel(img, at: CGPoint(x: size.width + gap + 45, y: 80))
+        XCTAssertEqual(before[0], 0.3, accuracy: 0.01)
+        XCTAssertGreaterThan(after[0], 0.45)
+        // Flash at the cut is not drawn in the comparison either.
+        let atCut = Grader.pixel(Grader.render(source: flat(0.3, 0.3, 0.3), time: 2.0, plan: p,
+                                               inputs: LookInputs(look: look)), at: CGPoint(x: 45, y: 80))
+        XCTAssertEqual(atCut[0], 0.3, accuracy: 0.01)
     }
 
     func testFramingFillsAndZoomStaysInside() {
