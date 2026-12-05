@@ -55,11 +55,14 @@ final class LookTests: XCTestCase {
     }
 
     func testConversionCubeHasTheRightShape() {
-        let cube = ColorScience.conversionCube(.sLog2, size: 9)
-        XCTAssertEqual(cube.rgba.count, 9 * 9 * 9 * 4)
-        XCTAssertEqual(cube.data.count, 9 * 9 * 9 * 16)
+        let small = ColorScience.conversionCube(.sLog2, size: 9)
+        XCTAssertEqual(small.rgba.count, 9 * 9 * 9 * 4)
+        XCTAssertEqual(small.data.count, 9 * 9 * 9 * 16)
+        // The app's cube (33 points) is close to the exact curve between its points.
+        let cube = ColorScience.conversionCube(.sLog2)
+        XCTAssertEqual(cube.size, 33)
         let grey = ColorScience.linearToLog(.sLog2, 0.18)
-        XCTAssertEqual(cube.lookup(grey, grey, grey)[0], 0.409, accuracy: 0.03)
+        XCTAssertEqual(cube.lookup(grey, grey, grey)[0], 0.409, accuracy: 0.015)
     }
 
     func testMetadataDetection() {
