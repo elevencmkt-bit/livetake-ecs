@@ -65,12 +65,21 @@ public final class EditorModel: ObservableObject {
     /// The clips look like S-Log (camera metadata) and the project has no conversion yet.
     @Published public var logSuggestion: LogProfile?
     @Published public private(set) var projectName = "Untitled"
+    /// Source viewer: the gallery clip open for marking IN and OUT (nil = the edit is on screen).
+    @Published public private(set) var sourceClipID: String?
+    @Published public private(set) var sourceTime: Double = 0
+    @Published public private(set) var sourcePlaying = false
+    /// IN…OUT marked per clip (kept while the project is open).
+    @Published public private(set) var sourceMarks: [String: ClosedRange<Double>] = [:]
     public private(set) var projectID = UUID()
     public private(set) var projectCreated = Date()
     /// Called (debounced) when anything worth saving changes.
     public var onSave: ((ProjectFile, CGImage?) -> Void)?
 
     public let player = AVPlayer()
+    /// Plays the original clip in the source viewer (separate from the edit).
+    public let sourcePlayer = AVPlayer()
+    private var sourceObserver: Any?
     public let isDemo: Bool
     public var maxDuration: Double = 30
 
@@ -107,7 +116,15 @@ public final class EditorModel: ObservableObject {
         self.lutLibrary = lutLibrary
         if !demo { lutEntries = lutLibrary.entries() }
         player.actionAtItemEnd = .pause
+        sourcePlayer.actionAtItemEnd = .pause
         if !demo {
+            sourceObserver = sourcePlayer.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
+                MainActor.assumeIsolated {
+                    guard let self, self.sourceClipID != nil else { return }
+                    self.sourceTime = t.seconds.isFinite ? t.seconds : 0
+                    self.sourcePlaying = self.sourcePlayer.rate != 0
+                }
+            }
             timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
                 MainActor.assumeIsolated {
                     guard let self else { return }
@@ -150,6 +167,8 @@ public final class EditorModel: ObservableObject {
     }
 
     public func removeClip(_ id: String) {
+        if sourceClipID == id { closeSource() }
+        sourceMarks[id] = nil
         clips.removeAll { $0.id == id }
         if montage.shots.contains(where: { $0.clipID == id }) {
             apply { m in m.shots.removeAll { $0.clipID == id } }
@@ -322,6 +341,133 @@ public final class EditorModel: ObservableObject {
     public func move(_ id: UUID, to index: Int) {
         guard let i = montage.index(of: id), i != index else { return }
         apply { TimelineEdit.move(&$0, from: i, to: index) }
+    }
+
+    // MARK: Source viewer (mark IN / OUT on a gallery clip, then put it on the timeline)
+
+    /// What a gallery tile or the source viewer carries when dragged to the timeline.
+    public static let dragPrefix = "livetake-piece:"
+    public static func dragToken(_ clipID: String) -> String { dragPrefix + clipID }
+
+    public var sourceClip: ClipItem? { sourceClipID.flatMap { clip($0) } }
+
+    /// Opens a gallery clip in the source viewer, where the preview is.
+    public func openSource(_ id: String) {
+        guard let item = clip(id) else { return }
+        guard item.analysis != nil else {
+            notice = item.status == .analyzing ? "Still reading \(id)… one moment." : "\(id) can't be read."
+            return
+        }
+        player.pause()
+        isPlaying = false
+        compare = false
+        sourcePlayer.pause()
+        sourceClipID = id
+        sourcePlaying = false
+        let range = mark(for: id)
+        sourceTime = range.lowerBound
+        if !isDemo {
+            sourcePlayer.replaceCurrentItem(with: AVPlayerItem(url: item.url))
+            sourcePlayer.seek(to: CMTime(seconds: range.lowerBound, preferredTimescale: 600),
+                              toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+    }
+
+    /// Back to the edit in the preview.
+    public func closeSource() {
+        guard sourceClipID != nil else { return }
+        sourcePlayer.pause()
+        sourcePlayer.replaceCurrentItem(with: nil)
+        sourcePlaying = false
+        sourceClipID = nil
+    }
+
+    public func toggleSourcePlay() {
+        guard let id = sourceClipID, let a = clip(id)?.analysis else { return }
+        if sourcePlayer.rate != 0 { sourcePlayer.pause(); sourcePlaying = false; return }
+        if sourceTime >= a.duration - 0.05 { seekSource(to: mark(for: id).lowerBound) }
+        sourcePlayer.play()
+        sourcePlaying = true
+    }
+
+    public func seekSource(to t: Double) {
+        guard let id = sourceClipID, let a = clip(id)?.analysis else { return }
+        let time = max(0, min(t, a.duration))
+        sourceTime = time
+        sourcePlayer.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    /// IN…OUT of a clip: what Levi marked, or a first suggestion (the clip's best moment,
+    /// about four beats long) so a tile can be dragged straight away.
+    public func mark(for id: String) -> ClosedRange<Double> {
+        if let r = sourceMarks[id] { return r }
+        guard let a = clip(id)?.analysis else { return 0...0 }
+        let beat: Double = music?.beatInterval ?? 0.5
+        let length: Double = min(a.duration, min(3, max(1, beat * 4)))
+        if let seg = SegmentPicker.bestSegment(in: a, duration: length) { return seg.start...seg.end }
+        return 0...length
+    }
+
+    public func markIn(at t: Double? = nil) {
+        guard let id = sourceClipID, let a = clip(id)?.analysis else { return }
+        let r = mark(for: id)
+        let time: Double = min(max(0, t ?? sourceTime), max(0, a.duration - TimelineEdit.minShot))
+        var out: Double = r.upperBound
+        if out < time + TimelineEdit.minShot { out = min(a.duration, time + max(TimelineEdit.minShot, r.upperBound - r.lowerBound)) }
+        sourceMarks[id] = time...out
+    }
+
+    public func markOut(at t: Double? = nil) {
+        guard let id = sourceClipID, let a = clip(id)?.analysis else { return }
+        let r = mark(for: id)
+        let time: Double = min(a.duration, max(TimelineEdit.minShot, t ?? sourceTime))
+        var inPoint: Double = r.lowerBound
+        if inPoint > time - TimelineEdit.minShot { inPoint = max(0, time - max(TimelineEdit.minShot, r.upperBound - r.lowerBound)) }
+        sourceMarks[id] = inPoint...time
+    }
+
+    /// Puts the marked piece of `clipID` on the timeline as a new shot: at `time` on the
+    /// timeline (where it was dropped) or, without it, at the playhead. It snaps to the beat
+    /// and takes the project's conversion, colour and LUT like the other shots of that clip.
+    public func insertPiece(_ clipID: String? = nil, at time: Double? = nil) {
+        guard let id = clipID ?? sourceClipID, let a = clip(id)?.analysis else { return }
+        let r = mark(for: id)
+        let index = TimelineEdit.insertionIndex(montage, at: time ?? currentTime)
+        var focus: Double = 0.5
+        let window = a.samples(in: r.lowerBound, r.upperBound)
+        if !window.isEmpty { focus = window.map(\.focusX).reduce(0, +) / Double(window.count) }
+        let music = self.music
+        let maxD = maxDuration
+        let before = montage
+        var newID: UUID?
+        apply { m in
+            newID = TimelineEdit.insert(&m, clipID: id, sourceIn: r.lowerBound, sourceOut: r.upperBound,
+                                        clipDuration: a.duration, at: index, cropX: focus, music: music, maxDuration: maxD)
+        }
+        guard let newID, let i = montage.index(of: newID) else {
+            notice = "No room there: the video is already at \(Int(maxD)) s at that point."
+            return
+        }
+        closeSource()
+        selectedShotID = newID
+        seek(to: montage.startTime(of: i) + 0.001)
+        let dropped = before.shots.filter { s in !montage.shots.contains { $0.id == s.id } }.count
+        let added = montage.shots[i].duration
+        var text = "Shot \(i + 1) added: \(formatTime(added)) of \(id), on the beat."
+        if montage.totalDuration < before.totalDuration + added - 0.01 {
+            text += dropped > 0
+                ? " The end was shortened to stay at \(Int(maxD)) s (\(dropped) shot\(dropped == 1 ? "" : "s") out). ⌘Z undoes."
+                : " The last shot was shortened to stay at \(Int(maxD)) s. ⌘Z undoes."
+        }
+        notice = text
+    }
+
+    /// A drop on the timeline: only pieces dragged from this window.
+    public func dropPiece(token: String, at time: Double) {
+        guard token.hasPrefix(Self.dragPrefix) else { return }
+        let id = String(token.dropFirst(Self.dragPrefix.count))
+        guard clip(id)?.analysis != nil else { return }
+        insertPiece(id, at: time)
     }
 
     // MARK: Playback
@@ -644,6 +790,9 @@ public final class EditorModel: ObservableObject {
     /// Leaving the editor: save, stop playback.
     public func close() {
         saveNow()
+        closeSource()
+        if let sourceObserver { sourcePlayer.removeTimeObserver(sourceObserver) }
+        sourceObserver = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
         if let timeObserver { player.removeTimeObserver(timeObserver) }

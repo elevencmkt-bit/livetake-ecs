@@ -53,7 +53,7 @@ jobs:
       - name: Screenshots
         run: |
           CLI="$(swift build -c release --show-bin-path)/livetake-cli"
-          for m in editor color video export projects; do
+          for m in editor color video export projects source; do
             "$CLI" screenshot "dist/LiveTake-$m.png" "$m"
             # Also printed in the log (base64) so it can be read without downloading artifacts.
             sips -Z 1440 "dist/LiveTake-$m.png" --out "$RUNNER_TEMP/small.png" >/dev/null

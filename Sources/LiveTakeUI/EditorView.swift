@@ -28,7 +28,12 @@ public struct EditorView: View {
                     MediaPanel(model: model).frame(width: 268)
                     Divider().overlay(Theme.line)
                 }
-                PreviewPanel(model: model).frame(maxWidth: .infinity)
+                if let clip = model.sourceClip, let a = clip.analysis {
+                    // A gallery clip open for marking IN / OUT (source viewer).
+                    SourceViewer(model: model, clip: clip, analysis: a).frame(maxWidth: .infinity)
+                } else {
+                    PreviewPanel(model: model).frame(maxWidth: .infinity)
+                }
                 Divider().overlay(Theme.line)
                 InspectorPanel(model: model).frame(width: 268)
             }
@@ -165,6 +170,9 @@ struct MediaPanel: View {
                 if model.clips.isEmpty {
                     DropHint(icon: "film.stack", text: "Drag 3–8 short clips here\n(MP4 / MOV from the camera)")
                 } else {
+                    Text("Click a clip to mark IN and OUT, then drag it to the timeline.")
+                        .font(.system(size: 10.5)).foregroundStyle(Theme.muted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                         ForEach(model.clips) { ClipTile(model: model, clip: $0) }
                     }
@@ -198,6 +206,7 @@ struct ClipTile: View {
     let clip: ClipItem
 
     var usedCount: Int { model.montage.shots.filter { $0.clipID == clip.id }.count }
+    var isOpen: Bool { model.sourceClipID == clip.id }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -223,6 +232,7 @@ struct ClipTile: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(isOpen ? Theme.yellow : Color.clear, lineWidth: 2))
             HStack(spacing: 4) {
                 switch clip.status {
                 case .analyzing:
@@ -238,10 +248,16 @@ struct ClipTile: View {
             .font(.system(size: 10.5, weight: .medium))
             .lineLimit(1)
         }
+        .contentShape(Rectangle())
+        .onTapGesture { model.openSource(clip.id) }
+        .onDrag { NSItemProvider(object: EditorModel.dragToken(clip.id) as NSString) }
         .contextMenu {
+            Button("Open to mark IN / OUT") { model.openSource(clip.id) }
+            Button("Add marked piece at playhead") { model.insertPiece(clip.id) }
+            Divider()
             Button("Remove from project") { model.removeClip(clip.id) }
         }
-        .help(clip.url.path)
+        .help("\(clip.url.path)\nClick to open and mark IN / OUT · drag to the timeline to add the marked piece")
     }
 }
 

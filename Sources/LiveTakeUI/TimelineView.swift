@@ -1,4 +1,5 @@
 import LiveTakeCore
+import UniformTypeIdentifiers
 import SwiftUI
 
 /// Timeline: ruler, beat grid, the video track (drag to reorder, handles to trim, cuts snap to
@@ -11,7 +12,7 @@ struct TimelinePanel: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 SectionTitle(text: "Timeline")
-                Text("Drag a shot to reorder · drag its edges to trim (snaps to the beat)")
+                Text("Drag a shot to reorder · drag its edges to trim · drop a clip piece between shots (all snap to the beat)")
                     .font(.system(size: 11)).foregroundStyle(Theme.muted)
                 Spacer()
                 Image(systemName: "minus.magnifyingglass").foregroundStyle(Theme.muted)
@@ -64,6 +65,7 @@ struct RulerView: View {
         }
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+            model.closeSource()
             model.seek(to: Double(v.location.x) / model.zoom)
         })
         .help("Click or drag to move the playhead")
@@ -104,6 +106,8 @@ struct VideoTrack: View {
     @State private var pressedID: UUID?
     @State private var draggingID: UUID?
     @State private var dragDX: CGFloat = 0
+    /// Where a clip piece is being dragged over the track (nil when nothing is).
+    @State private var dropX: CGFloat?
 
     static let height: CGFloat = 84
     /// Movement (points) before a press becomes a drag to reorder; less is a click.
@@ -130,12 +134,23 @@ struct VideoTrack: View {
                     .padding(.leading, CGFloat(m.startTime(of: i) * z))
                     .zIndex(3)
             }
+            if let dropX {
+                // Where the dragged piece will go: the gap between two shots, as drawn.
+                let at = TimelineEdit.insertionIndex(m, at: Double(dropX) / z)
+                RoundedRectangle(cornerRadius: 2).fill(Theme.yellow)
+                    .frame(width: 4, height: Self.height + 8)
+                    .offset(x: CGFloat(m.startTime(of: at) * z) - 3, y: -4)
+                    .shadow(color: Theme.yellow.opacity(0.6), radius: 6)
+                    .zIndex(4)
+                    .allowsHitTesting(false)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .onChanged { v in pressChanged(v) }
             .onEnded { v in pressEnded(v) })
+        .onDrop(of: [.plainText], delegate: PieceDropDelegate(model: model, dropX: $dropX))
     }
 
     static func blockWidth(_ shot: Shot, zoom: Double) -> CGFloat {
@@ -172,7 +187,8 @@ struct VideoTrack: View {
         let z = model.zoom
         guard let id = pressedID, let i = m.index(of: id) else { return }
         if draggingID == nil {
-            // A click: select the shot and put the playhead on it.
+            // A click: select the shot and put the playhead on it (the edit comes back to the preview).
+            model.closeSource()
             model.selectedShotID = id
             model.seek(to: m.startTime(of: i) + 0.001)
             return
