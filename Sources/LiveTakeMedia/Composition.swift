@@ -25,6 +25,15 @@ public enum CompositionBuilder {
             item.audioMix = audioMix
             return item
         }
+
+        /// Shows the current `state` on a paused item. AVPlayer keeps the frame it already has
+        /// when the item is paused (seeking to the same time doesn't render it again), so a
+        /// colour change would only appear on the next frame played. A new video composition
+        /// object (same renderer, same `state`) makes it render the frame on screen again.
+        public func repaint(_ item: AVPlayerItem) {
+            item.videoComposition = CompositionBuilder.videoComposition(for: composition, state: state,
+                                                                        frameDuration: videoComposition.frameDuration)
+        }
     }
 
     struct Source {
@@ -71,17 +80,8 @@ public enum CompositionBuilder {
         // Changing the look later only updates `state`, so the preview stays instant.
         let plan = RenderPlan(shots: planned, renderSize: renderSize, sideBySide: sideBySide)
         let state = RenderState(plan: plan, inputs: inputs)
-        let videoComposition = AVMutableVideoComposition(asset: composition) { request in
-            let current = state
-            let image = Grader.render(source: request.sourceImage, time: request.compositionTime.seconds,
-                                      plan: current.plan, inputs: current.inputs)
-            request.finish(with: image, context: Grader.context)
-        }
-        videoComposition.renderSize = plan.outputSize
-        videoComposition.frameDuration = CMTime(value: 1, timescale: frameRate)
-        videoComposition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
-        videoComposition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
-        videoComposition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+        let videoComposition = Self.videoComposition(for: composition, state: state,
+                                                     frameDuration: CMTime(value: 1, timescale: frameRate))
 
         var audioMix: AVMutableAudioMix?
         if let music, cursor > .zero {
@@ -112,6 +112,22 @@ public enum CompositionBuilder {
             }
         }
         return Result(composition: composition, videoComposition: videoComposition, audioMix: audioMix, state: state)
+    }
+
+    /// The renderer of every frame: reads `state` on each frame, so the look can change live.
+    static func videoComposition(for composition: AVComposition, state: RenderState,
+                                 frameDuration: CMTime) -> AVMutableVideoComposition {
+        let videoComposition = AVMutableVideoComposition(asset: composition) { request in
+            let image = Grader.render(source: request.sourceImage, time: request.compositionTime.seconds,
+                                      plan: state.plan, inputs: state.inputs)
+            request.finish(with: image, context: Grader.context)
+        }
+        videoComposition.renderSize = state.plan.outputSize
+        videoComposition.frameDuration = frameDuration
+        videoComposition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+        videoComposition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+        videoComposition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+        return videoComposition
     }
 
     /// Scales the (usually 16:9) source to fill the 9:16 frame and slides it horizontally:

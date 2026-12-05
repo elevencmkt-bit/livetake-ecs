@@ -70,6 +70,15 @@ final class LookTests: XCTestCase {
         XCTAssertEqual(LogProfile.detect(inMetadataText: xml), .sLog2)
         XCTAssertEqual(LogProfile.detect(inMetadataText: xml.replacingOccurrences(of: "s-log2", with: "s-log3-cine")), .sLog3)
         XCTAssertNil(LogProfile.detect(inMetadataText: xml.replacingOccurrences(of: "s-log2", with: "rec709")))
+        // Only the field's own value says S-Log3: a "s-log3" elsewhere in the XML doesn't.
+        let gamut = xml.replacingOccurrences(of: "</Group>", with: #"<Item name="LutFile" value="s-log3-to-709"/></Group>"#)
+        XCTAssertEqual(LogProfile.detect(inMetadataText: gamut), .sLog2)
+        // S-Log without the field: not certain which one, so S-Log2 (what the A7 III is set to).
+        XCTAssertEqual(LogProfile.detect(inMetadataText: "<Meta>picture profile s-log3</Meta>"), .sLog2)
+        XCTAssertNil(LogProfile.detect(inMetadataText: "<Meta>standard</Meta>"))
+        XCTAssertEqual(LogProfile.profile(ofGammaValue: "S-Log3-Cine"), .sLog3)
+        XCTAssertEqual(LogProfile.profile(ofGammaValue: "s-log2"), .sLog2)
+        XCTAssertNil(LogProfile.profile(ofGammaValue: "rec709-xvycc"))
     }
 
     // MARK: .cube

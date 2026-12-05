@@ -22,18 +22,28 @@ public enum LogProfile: String, Codable, CaseIterable, Sendable {
     }
 
     /// Finds the capture gamma in Sony's clip metadata (the XML the camera writes next to
-    /// the clip, or the same XML inside the file): `<CaptureGammaEquation value="s-log2"/>`.
+    /// the clip, or the same XML inside the file):
+    /// `<Item name="CaptureGammaEquation" value="s-log2"/>`.
+    /// Only that field's own value decides S-Log3 ("s-log3", "s-log3-cine"). When the text
+    /// mentions S-Log without that field, it is not certain which one: S-Log2, what Levi
+    /// records on the A7 III, is the suggestion.
     public static func detect(inMetadataText text: String) -> LogProfile? {
         let t = text.lowercased()
         if let r = t.range(of: "capturegammaequation") {
-            let tail = t[r.upperBound...].prefix(80)
-            if tail.contains("s-log3") || tail.contains("slog3") { return .sLog3 }
-            if tail.contains("s-log2") || tail.contains("slog2") { return .sLog2 }
-            return nil
+            let tail = t[r.upperBound...].prefix(120)
+            guard let v = tail.range(of: "value=\"") else { return t.contains("s-log") ? .sLog2 : nil }
+            let value = tail[v.upperBound...].prefix { $0 != "\"" }
+            return profile(ofGammaValue: String(value))
         }
-        if t.contains("s-log3") { return .sLog3 }
-        if t.contains("s-log2") { return .sLog2 }
-        return nil
+        return t.contains("s-log") ? .sLog2 : nil
+    }
+
+    /// Value of CaptureGammaEquation → profile ("rec709", "hlg"… → nil).
+    public static func profile(ofGammaValue value: String) -> LogProfile? {
+        let v = value.lowercased().replacingOccurrences(of: "-", with: "").replacingOccurrences(of: "_", with: "")
+        guard v.contains("slog") else { return nil }
+        if v.hasPrefix("slog3") { return .sLog3 }
+        return .sLog2
     }
 }
 

@@ -94,11 +94,13 @@ public final class EditorModel: ObservableObject {
     private var runningAnalyses = 0
     private var clipsAddedAt: Date?
     private var renderState: RenderState?
+    /// The composition on the player, kept to repaint the paused frame when the look changes.
+    private var previewBuild: CompositionBuilder.Result?
     private var redrawing = false
     private var redrawPending = false
+    private var lastRedraw = Date.distantPast
     private var saveTask: Task<Void, Never>?
     private var suggestionDismissed = false
-    private var lutThumbs: [String: CGImage] = [:]
     public let lutLibrary: LUTLibrary
 
     public var montage: Montage { history.current }
@@ -517,6 +519,7 @@ public final class EditorModel: ObservableObject {
                 // Look may have changed while building.
                 built.state.update(lookInputs())
                 renderState = built.state
+                previewBuild = built
                 player.replaceCurrentItem(with: built.playerItem())
                 seek(to: min(time, m.totalDuration))
                 if wasPlaying { player.play() }
@@ -593,19 +596,31 @@ public final class EditorModel: ObservableObject {
         if player.rate == 0 { redraw() }
     }
 
-    /// Re-renders the paused frame. Seeks are coalesced so dragging a slider stays smooth.
+    /// Re-renders the paused frame with the new look, in the main preview (single or the
+    /// AFTER side of the comparison), while a slider is being dragged.
+    /// A seek to the frame already on screen is not enough: a paused AVPlayer keeps that
+    /// frame, so the change only showed on the next frame played (0.2.1 bug). The item gets
+    /// a new video composition (same renderer, same look state), which renders it again.
+    /// At most 30 repaints a second; the last value of a drag is always drawn.
     private func redraw() {
         guard player.currentItem != nil else { return }
         if redrawing { redrawPending = true; return }
         redrawing = true
-        let t = CMTime(seconds: currentTime, preferredTimescale: 600)
-        player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                self.redrawing = false
-                if self.redrawPending {
-                    self.redrawPending = false
-                    self.redraw()
+        let wait: Double = max(0, 1.0 / 30 - Date().timeIntervalSince(lastRedraw))
+        Task { @MainActor in
+            if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+            self.lastRedraw = Date()
+            guard let item = self.player.currentItem else { self.redrawing = false; return }
+            if self.player.rate == 0, let built = self.previewBuild { built.repaint(item) }
+            let t = CMTime(seconds: self.currentTime, preferredTimescale: 600)
+            self.player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.redrawing = false
+                    if self.redrawPending {
+                        self.redrawPending = false
+                        self.redraw()
+                    }
                 }
             }
         }
@@ -685,7 +700,6 @@ public final class EditorModel: ObservableObject {
             }
         }
         lutEntries = lutLibrary.entries()
-        lutThumbs = [:]
         if let last, let i = selectedIndex {
             let clipID = montage.shots[i].clipID
             updateClipLook(clipID) { $0.lutID = last; $0.lutAmount = 1 }
@@ -693,27 +707,6 @@ public final class EditorModel: ObservableObject {
         }
         if !failed.isEmpty { notice = "Could not import " + failed.joined(separator: " · ") }
         else if let last { notice = "LUT \((last as NSString).deletingPathExtension) imported." }
-    }
-
-    /// Small frame of the clip through a LUT (filter tiles in the Color tab).
-    public func lutThumb(clipID: String, lutID: String?) -> CGImage? {
-        guard let thumb = clip(clipID)?.thumbnail else { return nil }
-        var c = look.clip(clipID)
-        c.lutID = lutID
-        c.lutAmount = 1
-        let key = "\(clipID)|\(lutID ?? "-")|\(c.hashValue)|\(look.logProfile.rawValue)"
-        if let img = lutThumbs[key] { return img }
-        var l = ProjectLook()
-        l.logProfile = look.logProfile
-        l.sharpen = 0
-        l.clips[clipID] = c
-        var luts: [String: CubeLUT] = [:]
-        if let lutID, let lut = isDemo ? demoLUTs()[lutID] : lutLibrary.lut(lutID) { luts[lutID] = lut }
-        let img = Grader.renderStill(thumb, clipID: clipID, inputs: LookInputs(look: l, luts: luts),
-                                     renderSize: CGSize(width: 160, height: 90))
-        if lutThumbs.count > 400 { lutThumbs = [:] }
-        if let img { lutThumbs[key] = img }
-        return img
     }
 
     // MARK: Project
@@ -758,7 +751,9 @@ public final class EditorModel: ObservableObject {
             let id = c.id, url = c.url
             Task.detached(priority: .utility) {
                 let thumb = await Thumbnailer.image(url: url, at: 1.0)
-                await MainActor.run { self.update(id) { $0.thumbnail = thumb } }
+                // Read the camera metadata again: projects saved before 0.2.2 kept the old reading.
+                let hint = LogDetector.detect(url: url)
+                await MainActor.run { self.update(id) { $0.thumbnail = thumb; $0.logHint = hint } }
             }
         }
         if let path = f.musicPath {
@@ -795,6 +790,7 @@ public final class EditorModel: ObservableObject {
         sourceObserver = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
+        previewBuild = nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         previewTask?.cancel()

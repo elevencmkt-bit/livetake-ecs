@@ -114,4 +114,80 @@ final class MediaTests: XCTestCase {
         let formats = try await v.load(.formatDescriptions)
         XCTAssertEqual(formats.first.map { CMFormatDescriptionGetMediaSubType($0) }, kCMVideoCodecType_HEVC)
     }
+
+    /// 0.2.2: a colour change shows on the paused preview at once (it used to wait for the
+    /// next frame played). Paused player → frame A; exposure up → repaint → a new, brighter
+    /// frame at the same time.
+    @MainActor
+    func testPausedPreviewRepaintsWithTheNewColour() async throws {
+        let url = dir.appendingPathComponent("C0001.mov")
+        try await SyntheticMedia.writeClip(to: url, width: 1280, height: 720, seconds: 3, hue: 0.6, speed: 0.2)
+        let montage = Montage(shots: [Shot(clipID: "C0001", sourceStart: 0.5, duration: 2.0)])
+        let built = try await CompositionBuilder.build(montage: montage, clips: ["C0001": url], music: nil,
+                                                       renderSize: CompositionBuilder.previewSize)
+        let item = built.playerItem()
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+        ])
+        item.add(output)
+        let player = AVPlayer(playerItem: item)
+        defer { player.replaceCurrentItem(with: nil) }
+
+        var waited = 0
+        while item.status != .readyToPlay, waited < 100 {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            waited += 1
+        }
+        try XCTSkipIf(item.status != .readyToPlay, "the player did not open the composition on this runner")
+        let time = CMTime(seconds: 1.0, preferredTimescale: 600)
+        _ = await player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+        let before = try await nextFrameLuma(output, at: time)
+        try XCTSkipIf(before == nil, "this runner gives no frames to a paused player")
+
+        var look = ProjectLook()
+        var c = ClipLook()
+        c.exposure = 1.5
+        look.clips["C0001"] = c
+        built.state.update(LookInputs(look: look))
+        built.repaint(item)
+        _ = await player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+        let after = try await nextFrameLuma(output, at: time)
+        let a = try XCTUnwrap(after, "no new frame after the colour change: the preview would stay frozen")
+        XCTAssertGreaterThan(a, (before ?? 0) + 0.05, "the repainted frame should be brighter")
+    }
+
+    /// Mean brightness (0…1) of the next frame the player hands to `output`, or nil after 3 s.
+    private func nextFrameLuma(_ output: AVPlayerItemVideoOutput, at time: CMTime) async throws -> Double? {
+        for _ in 0..<60 {
+            if output.hasNewPixelBuffer(forItemTime: time),
+               let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) {
+                return meanLuma(buffer)
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return nil
+    }
+
+    private func meanLuma(_ buffer: CVPixelBuffer) -> Double {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return 0 }
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        let row = CVPixelBufferGetBytesPerRow(buffer)
+        let bytes = base.assumingMemoryBound(to: UInt8.self)
+        var sum = 0.0
+        var count = 0.0
+        for y in stride(from: height / 4, to: height * 3 / 4, by: 8) {
+            for x in stride(from: width / 4, to: width * 3 / 4, by: 8) {
+                let p = bytes + y * row + x * 4
+                let b = Double(p[0])
+                let g = Double(p[1])
+                let r = Double(p[2])
+                sum += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
+                count += 1
+            }
+        }
+        return count > 0 ? sum / count : 0
+    }
 }
