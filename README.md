@@ -11,6 +11,20 @@ Mac app by Eleven Creative Studio: short 9:16 videos (up to 30 s) from a few 4K 
 5. The preview plays the original files with the cuts and framing applied live (nothing is rendered), so every change shows immediately.
 6. Export 9:16, 1080×1920, H.264 + AAC, to Movies › LiveTake.
 
+![LiveTake editor](docs/editor.png)
+
+## Measured times (CI, GitHub's virtual Mac, 5 generated 4K clips, 33 s of footage)
+
+| Step | Time |
+|---|---|
+| Music: beats and energy | 0.1 s |
+| Reading the 5 clips (two at a time, low priority) | 22 s |
+| AI edit | < 10 ms |
+| Preview after any edit | instant (nothing is rendered) |
+| Export 1080×1920, 28 s video | 4.4 s |
+
+A real Apple Silicon Mac should be faster than the virtual one. The app shows the times measured on Levi's Mac under "Times on this Mac".
+
 ## Build
 
 - On the Mac: double-click `Montar LiveTake.command` (needs Apple's Command Line Tools, free). The DMG lands on the Desktop.
