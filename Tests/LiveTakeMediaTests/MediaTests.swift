@@ -143,8 +143,10 @@ final class MediaTests: XCTestCase {
         try XCTSkipIf(item.status != .readyToPlay, "the player did not open the composition on this runner")
         let time = CMTime(seconds: 1.0, preferredTimescale: 600)
         _ = await player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
-        let before = try await nextFrameLuma(output, at: time)
+        // The last frame of the old look (frames already in the pipeline are drained).
+        let before = try await lastFrameLuma(output, at: time)
         try XCTSkipIf(before == nil, "this runner gives no frames to a paused player")
+        let base: Double = before ?? 0
 
         var look = ProjectLook()
         var c = ClipLook()
@@ -153,21 +155,35 @@ final class MediaTests: XCTestCase {
         built.state.update(LookInputs(look: look))
         built.repaint(item)
         _ = await player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
-        let after = try await nextFrameLuma(output, at: time)
-        let a = try XCTUnwrap(after, "no new frame after the colour change: the preview would stay frozen")
-        XCTAssertGreaterThan(a, (before ?? 0) + 0.05, "the repainted frame should be brighter")
-    }
-
-    /// Mean brightness (0…1) of the next frame the player hands to `output`, or nil after 3 s.
-    private func nextFrameLuma(_ output: AVPlayerItemVideoOutput, at time: CMTime) async throws -> Double? {
+        // A frame with the new look must arrive (old frames still in flight may come first).
+        var brightest: Double = -1
         for _ in 0..<60 {
             if output.hasNewPixelBuffer(forItemTime: time),
                let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) {
-                return meanLuma(buffer)
+                brightest = max(brightest, meanLuma(buffer))
+                if brightest > base + 0.05 { break }
             }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
-        return nil
+        XCTAssertGreaterThan(brightest, base + 0.05, "no brighter frame after the colour change: the preview stayed frozen")
+    }
+
+    /// Mean brightness (0…1) of the last frame handed to `output` within ~1 s of the first, or nil.
+    private func lastFrameLuma(_ output: AVPlayerItemVideoOutput, at time: CMTime) async throws -> Double? {
+        var last: Double?
+        var quiet = 0
+        for _ in 0..<80 {
+            if output.hasNewPixelBuffer(forItemTime: time),
+               let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) {
+                last = meanLuma(buffer)
+                quiet = 0
+            } else if last != nil {
+                quiet += 1
+                if quiet >= 10 { break }
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return last
     }
 
     private func meanLuma(_ buffer: CVPixelBuffer) -> Double {
