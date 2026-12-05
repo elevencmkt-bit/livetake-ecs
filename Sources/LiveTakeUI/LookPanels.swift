@@ -29,7 +29,7 @@ struct ColorTab: View {
                     SectionTitle(text: "Filters (LUT)")
                     Spacer()
                     Button { model.importLUTs(openPanel(types: [UTType(filenameExtension: "cube") ?? .data], multiple: true)) } label: {
-                        Label("Import .cube", systemImage: "plus")
+                        Label("Import", systemImage: "plus").lineLimit(1)
                     }
                     .buttonStyle(PillButtonStyle(kind: .ghost))
                 }

@@ -30,6 +30,8 @@ Order of the treatment, every frame: framing 9:16 + zoom â†’ S-Log conversion â†
 
 ![LiveTake editor](docs/editor.png)
 
+![LiveTake projects](docs/projects.png)
+
 ## Measured times (CI, GitHub's virtual Mac, 5 generated 4K clips, 33 s of footage, 28 s video)
 
 | Step | 0.1.0 run | 0.2.0 run |
